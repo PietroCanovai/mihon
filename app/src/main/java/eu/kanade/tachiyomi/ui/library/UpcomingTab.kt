@@ -16,13 +16,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +39,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import eu.kanade.tachiyomi.data.preference.ComicVinePreferences
+import kotlinx.coroutines.launch
 import tachiyomi.domain.manga.interactor.GetLibraryManga
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -51,27 +55,31 @@ private sealed interface UpcomingState {
     data class Success(val days: List<UpcomingDay>) : UpcomingState
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UpcomingTab() {
     val context = LocalContext.current
     val prefs = remember { ComicVinePreferences(context) }
     val repo = remember { ComicVineRepository(context) }
     val getLibraryManga = remember { Injekt.get<GetLibraryManga>() }
+    val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<UpcomingState>(UpcomingState.Loading) }
+    var isRefreshing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    suspend fun load(clearCache: Boolean = false) {
         val apiKey = prefs.getApiKey()
         if (apiKey.isBlank()) {
             state = UpcomingState.NoApiKey
-            return@LaunchedEffect
+            return
         }
+        if (clearCache) prefs.clearVolumeCache()
         state = UpcomingState.Loading
         try {
             val libraryManga = getLibraryManga.await().map { it.manga }
             if (libraryManga.isEmpty()) {
                 state = UpcomingState.Empty
-                return@LaunchedEffect
+                return
             }
             val days = repo.getUpcomingForLibrary(libraryManga)
             state = if (days.isEmpty()) UpcomingState.Empty else UpcomingState.Success(days)
@@ -80,22 +88,55 @@ fun UpcomingTab() {
         }
     }
 
+    LaunchedEffect(Unit) { load() }
+
     when (val s = state) {
         is UpcomingState.NoApiKey -> CenteredMessage("No ComicVine API key set.\nAdd it via the ⋮ menu → ComicVine API.")
         is UpcomingState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        is UpcomingState.Empty -> CenteredMessage("No upcoming releases found for your library.")
-        is UpcomingState.Error -> CenteredMessage("Error: ${s.message}")
-        is UpcomingState.Success -> UpcomingList(s.days)
+        is UpcomingState.Empty -> PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    load(clearCache = true)
+                    isRefreshing = false
+                }
+            },
+        ) {
+            CenteredMessage("No upcoming releases found for your library.\nPull to refresh.")
+        }
+        is UpcomingState.Error -> PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    load(clearCache = true)
+                    isRefreshing = false
+                }
+            },
+        ) {
+            CenteredMessage("Error: ${s.message}\nPull to refresh.")
+        }
+        is UpcomingState.Success -> PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    load(clearCache = true)
+                    isRefreshing = false
+                }
+            },
+        ) {
+            UpcomingList(s.days)
+        }
     }
 }
 
 @Composable
 private fun UpcomingList(days: List<UpcomingDay>) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
         days.forEach { day ->
             item(key = day.date.toString()) {
                 DateHeader(day = day)
@@ -113,14 +154,12 @@ private fun UpcomingList(days: List<UpcomingDay>) {
 @Composable
 private fun DateHeader(day: UpcomingDay) {
     val today = LocalDate.now()
-
     val label = when {
         day.datePrecision == DatePrecision.MONTH_ONLY -> day.displayDate
         day.datePrecision == DatePrecision.YEAR_ONLY -> day.displayDate
         day.date == today -> "Today"
         day.date == today.plusDays(1) -> "Tomorrow"
         else -> {
-            // Add ordinal suffix to day number
             val d = day.date.dayOfMonth
             val suffix = when {
                 d in 11..13 -> "th"
@@ -147,7 +186,6 @@ private fun DateHeader(day: UpcomingDay) {
 @Composable
 private fun IssueRow(issue: UpcomingIssue) {
     val context = LocalContext.current
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -167,9 +205,7 @@ private fun IssueRow(issue: UpcomingIssue) {
                 .clip(RoundedCornerShape(4.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         )
-
         Spacer(modifier = Modifier.width(12.dp))
-
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = issue.mangaTitle,
@@ -194,7 +230,6 @@ private fun IssueRow(issue: UpcomingIssue) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // Show date precision hint for vague dates
             if (issue.datePrecision != DatePrecision.EXACT) {
                 Text(
                     text = "Expected: ${issue.displayDate}",
@@ -205,9 +240,7 @@ private fun IssueRow(issue: UpcomingIssue) {
             if (!issue.description.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = issue.description
-                        .replace(Regex("<[^>]*>"), "")
-                        .trim(),
+                    text = issue.description.replace(Regex("<[^>]*>"), "").trim(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
@@ -220,10 +253,7 @@ private fun IssueRow(issue: UpcomingIssue) {
 
 @Composable
 private fun CenteredMessage(text: String) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,

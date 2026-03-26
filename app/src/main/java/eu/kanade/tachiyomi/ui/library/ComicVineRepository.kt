@@ -33,28 +33,35 @@ class ComicVineRepository(context: Context) {
         return JSONObject(response)
     }
 
+    private fun extractYearFromTitle(title: String): Int? =
+        Regex("""\((\d{4})\)""").find(title)?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun stripYearFromTitle(title: String): String =
+        title.replace(Regex("""\s*\(\d{4}\)\s*"""), "").trim()
+
     private suspend fun findVolumeId(manga: Manga): Int? {
         prefs.getCachedVolumeId(manga.id)?.let {
             android.util.Log.d("ComicVine", "Cache hit for ${manga.title}: volume $it")
             return it
         }
 
+        val yearHint = extractYearFromTitle(manga.title)
+        val searchTitle = stripYearFromTitle(manga.title)
+
         val apiKey = prefs.getApiKey()
-        val query = URLEncoder.encode(manga.title, "UTF-8")
+        val query = URLEncoder.encode(searchTitle, "UTF-8")
         val url = "https://comicvine.gamespot.com/api/search/?api_key=$apiKey&format=json" +
             "&query=$query&resources=volume" +
             "&field_list=id,name,count_of_issues,start_year,publisher" +
             "&limit=10"
 
         return try {
-            android.util.Log.d("ComicVine", "Searching volume for: ${manga.title}")
+            android.util.Log.d("ComicVine", "Searching for: '$searchTitle' yearHint=$yearHint")
             val json = get(url)
             val results = json.getJSONArray("results")
             if (results.length() == 0) return null
 
-            val currentYear = today.year
-
-            data class Candidate(val id: Int, val issueCount: Int, val startYear: Int, val score: Double)
+            data class Candidate(val id: Int, val issueCount: Int, val startYear: Int)
 
             val candidates = mutableListOf<Candidate>()
             for (i in 0 until results.length()) {
@@ -63,32 +70,27 @@ class ComicVineRepository(context: Context) {
                 val id = result.getInt("id")
                 val issueCount = result.optInt("count_of_issues", 0)
                 val startYear = result.optString("start_year", "0").toIntOrNull() ?: 0
-
-                if (!name.equals(manga.title, ignoreCase = true)) continue
-
-                // Recency is the dominant factor — a series from last 3 years
-                // gets a massive bonus that can't be overcome by sheer issue count
-                val recencyBonus = when {
-                    startYear >= currentYear - 1 -> 10000.0  // current or last year — almost certainly what user wants
-                    startYear >= currentYear - 3 -> 500.0    // recent series
-                    startYear >= currentYear - 10 -> 0.0     // older series, just use issue count
-                    else -> -100.0                           // penalize very old series
-                }
-                val score = issueCount.toDouble() + recencyBonus
-
-                android.util.Log.d("ComicVine", "  Candidate: $name id=$id issues=$issueCount year=$startYear score=$score")
-                candidates.add(Candidate(id, issueCount, startYear, score))
+                if (!name.equals(searchTitle, ignoreCase = true)) continue
+                android.util.Log.d("ComicVine", "  Candidate: '$name' id=$id issues=$issueCount year=$startYear")
+                candidates.add(Candidate(id, issueCount, startYear))
             }
 
-            val bestId = if (candidates.isNotEmpty()) {
-                candidates.maxByOrNull { it.score }!!.id
-            } else {
+            if (candidates.isEmpty()) {
                 android.util.Log.d("ComicVine", "  No exact match, using first result")
-                results.getJSONObject(0).getInt("id")
+                return results.getJSONObject(0).getInt("id")
+                    .also { prefs.setCachedVolumeId(manga.id, it) }
             }
 
-            android.util.Log.d("ComicVine", "Best volume ID for ${manga.title}: $bestId")
-            bestId.also { prefs.setCachedVolumeId(manga.id, it) }
+            val best = if (yearHint != null) {
+                android.util.Log.d("ComicVine", "  Using year hint: $yearHint")
+                candidates.minByOrNull { Math.abs(it.startYear - yearHint) }!!
+            } else {
+                android.util.Log.d("ComicVine", "  No year hint — picking highest issue count")
+                candidates.maxByOrNull { it.issueCount }!!
+            }
+
+            android.util.Log.d("ComicVine", "Best: id=${best.id} issues=${best.issueCount} year=${best.startYear}")
+            best.id.also { prefs.setCachedVolumeId(manga.id, it) }
         } catch (e: Exception) {
             android.util.Log.e("ComicVine", "Error searching volume for ${manga.title}", e)
             null
@@ -99,7 +101,6 @@ class ComicVineRepository(context: Context) {
         storeDateStr: String,
         coverDateStr: String,
     ): Triple<LocalDate, String, DatePrecision>? {
-        // Try store_date first — most precise
         if (storeDateStr.isNotBlank() && storeDateStr != "null") {
             try {
                 val date = LocalDate.parse(storeDateStr, dateFormatter)
@@ -115,8 +116,6 @@ class ComicVineRepository(context: Context) {
                 return Triple(date, "$month $day$suffix, ${date.year}", DatePrecision.EXACT)
             } catch (_: Exception) {}
         }
-
-        // Fall back to cover_date — usually YYYY-MM-01 meaning month/year only
         if (coverDateStr.isNotBlank() && coverDateStr != "null") {
             try {
                 val date = LocalDate.parse(coverDateStr, dateFormatter)
@@ -136,7 +135,6 @@ class ComicVineRepository(context: Context) {
                 }
             } catch (_: Exception) {}
         }
-
         return null
     }
 
@@ -144,74 +142,83 @@ class ComicVineRepository(context: Context) {
         val apiKey = prefs.getApiKey()
         val cutoffPast = today.minusDays(30)
         val cutoffPastStr = cutoffPast.format(dateFormatter)
-        // Cover dates run ~6-8 weeks ahead of store dates, so push window out further
+        val todayStr = today.format(dateFormatter)
         val cutoffFutureStr = today.plusMonths(9).format(dateFormatter)
 
-        // Filter by cover_date range — this catches both recent issues (with store_date)
-        // and upcoming ones (that only have a future cover_date set)
-        val url = "https://comicvine.gamespot.com/api/issues/?api_key=$apiKey&format=json" +
+        // Two separate queries:
+        // 1. Recent issues: cover_date from 30 days ago to today (catches recently published)
+        // 2. Future issues: store_date from today onward (catches announced future issues)
+        val urlRecent = "https://comicvine.gamespot.com/api/issues/?api_key=$apiKey&format=json" +
             "&filter=volume:$volumeId,cover_date:$cutoffPastStr|$cutoffFutureStr" +
             "&field_list=id,name,issue_number,store_date,cover_date,image,description" +
-            "&sort=cover_date:asc" +
-            "&limit=30"
+            "&sort=cover_date:asc&limit=20"
+
+        val urlFuture = "https://comicvine.gamespot.com/api/issues/?api_key=$apiKey&format=json" +
+            "&filter=volume:$volumeId,store_date:$todayStr|$cutoffFutureStr" +
+            "&field_list=id,name,issue_number,store_date,cover_date,image,description" +
+            "&sort=store_date:asc&limit=20"
 
         return try {
-            android.util.Log.d("ComicVine", "Fetching issues for ${manga.title} (volume $volumeId)")
-            val json = get(url)
-            val results = json.getJSONArray("results")
-            android.util.Log.d("ComicVine", "Got ${results.length()} results for ${manga.title}")
-
+            val seenIds = mutableSetOf<Int>()
             val issues = mutableListOf<UpcomingIssue>()
-            for (i in 0 until results.length()) {
-                val issue = results.getJSONObject(i)
-                val storeDateStr = issue.optString("store_date", "")
-                val coverDateStr = issue.optString("cover_date", "")
-                android.util.Log.d("ComicVine", "  Issue: store=$storeDateStr cover=$coverDateStr name=${issue.optString("name")}")
 
-                val (sortDate, displayDate, precision) = parseIssueDate(storeDateStr, coverDateStr)
-                    ?: continue
+            for ((label, url) in listOf("recent" to urlRecent, "future" to urlFuture)) {
+                android.util.Log.d("ComicVine", "Fetching $label for ${manga.title}")
+                val json = get(url)
+                val results = json.getJSONArray("results")
+                android.util.Log.d("ComicVine", "  Got ${results.length()} $label results")
 
-                // For past cutoff: use store_date if available (more accurate),
-                // otherwise use cover_date
-                val pastCheckDate = if (storeDateStr.isNotBlank() && storeDateStr != "null") {
-                    try { LocalDate.parse(storeDateStr, dateFormatter) } catch (_: Exception) { sortDate }
-                } else {
-                    sortDate
+                for (i in 0 until results.length()) {
+                    val issue = results.getJSONObject(i)
+                    val issueId = issue.getInt("id")
+                    if (!seenIds.add(issueId)) continue
+
+                    val storeDateStr = issue.optString("store_date", "")
+                    val coverDateStr = issue.optString("cover_date", "")
+                    android.util.Log.d("ComicVine", "  store=$storeDateStr cover=$coverDateStr name=${issue.optString("name")}")
+
+                    val (sortDate, displayDate, precision) = parseIssueDate(storeDateStr, coverDateStr)
+                        ?: continue
+
+                    // Past cutoff check uses store_date when available
+                    val pastCheckDate = if (storeDateStr.isNotBlank() && storeDateStr != "null") {
+                        try { LocalDate.parse(storeDateStr, dateFormatter) } catch (_: Exception) { sortDate }
+                    } else sortDate
+
+                    if (pastCheckDate.isBefore(cutoffPast)) {
+                        android.util.Log.d("ComicVine", "  Skipping — too old: $pastCheckDate")
+                        continue
+                    }
+
+                    val imageObj = issue.optJSONObject("image")
+                    val coverUrl = imageObj?.optString("medium_url")?.let {
+                        if (it.isBlank() || it == "null") null else it
+                    }
+
+                    issues.add(
+                        UpcomingIssue(
+                            mangaId = manga.id,
+                            mangaTitle = manga.title,
+                            thumbnailUrl = manga.thumbnailUrl,
+                            issueTitle = issue.optString("name", "").let {
+                                if (it.isBlank() || it == "null") "" else it
+                            },
+                            issueNumber = issue.optString("issue_number").let {
+                                if (it.isBlank() || it == "null") null else it
+                            },
+                            storeDate = sortDate,
+                            displayDate = displayDate,
+                            datePrecision = precision,
+                            coverUrl = coverUrl,
+                            description = issue.optString("description").let {
+                                if (it.isBlank() || it == "null") null else it
+                            },
+                        ),
+                    )
                 }
-
-                if (pastCheckDate.isBefore(cutoffPast)) {
-                    android.util.Log.d("ComicVine", "  Skipping — too old: $pastCheckDate")
-                    continue
-                }
-
-                val imageObj = issue.optJSONObject("image")
-                val coverUrl = imageObj?.optString("medium_url")?.let {
-                    if (it.isBlank() || it == "null") null else it
-                }
-
-                issues.add(
-                    UpcomingIssue(
-                        mangaId = manga.id,
-                        mangaTitle = manga.title,
-                        thumbnailUrl = manga.thumbnailUrl,
-                        issueTitle = issue.optString("name", "").let {
-                            if (it.isBlank() || it == "null") "" else it
-                        },
-                        issueNumber = issue.optString("issue_number").let {
-                            if (it.isBlank() || it == "null") null else it
-                        },
-                        storeDate = sortDate,
-                        displayDate = displayDate,
-                        datePrecision = precision,
-                        coverUrl = coverUrl,
-                        description = issue.optString("description").let {
-                            if (it.isBlank() || it == "null") null else it
-                        },
-                    ),
-                )
             }
 
-            android.util.Log.d("ComicVine", "Kept ${issues.size} issues for ${manga.title}")
+            android.util.Log.d("ComicVine", "Kept ${issues.size} for ${manga.title}")
             issues.sortedBy { it.storeDate }
         } catch (e: Exception) {
             android.util.Log.e("ComicVine", "Error fetching issues for volume $volumeId", e)
@@ -227,8 +234,7 @@ class ComicVineRepository(context: Context) {
                 chunk.map { manga ->
                     async {
                         android.util.Log.d("ComicVine", "Processing: ${manga.title}")
-                        val volumeId = findVolumeId(manga)
-                        if (volumeId == null) {
+                        val volumeId = findVolumeId(manga) ?: run {
                             android.util.Log.d("ComicVine", "No volume found for ${manga.title}")
                             return@async emptyList()
                         }
