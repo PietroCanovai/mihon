@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import eu.kanade.tachiyomi.data.preference.ComicVinePreferences
 import kotlinx.coroutines.launch
 import tachiyomi.domain.manga.interactor.GetLibraryManga
 import uy.kohesive.injekt.Injekt
@@ -48,7 +47,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private sealed interface UpcomingState {
-    data object NoApiKey : UpcomingState
     data object Loading : UpcomingState
     data object Empty : UpcomingState
     data class Error(val message: String) : UpcomingState
@@ -59,21 +57,14 @@ private sealed interface UpcomingState {
 @Composable
 fun UpcomingTab() {
     val context = LocalContext.current
-    val prefs = remember { ComicVinePreferences(context) }
-    val repo = remember { ComicVineRepository(context) }
+    val repo = remember { ComicListRepository(context) }
     val getLibraryManga = remember { Injekt.get<GetLibraryManga>() }
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<UpcomingState>(UpcomingState.Loading) }
     var isRefreshing by remember { mutableStateOf(false) }
 
-    suspend fun load(clearCache: Boolean = false) {
-        val apiKey = prefs.getApiKey()
-        if (apiKey.isBlank()) {
-            state = UpcomingState.NoApiKey
-            return
-        }
-        if (clearCache) prefs.clearVolumeCache()
+    suspend fun load() {
         state = UpcomingState.Loading
         try {
             val libraryManga = getLibraryManga.await().map { it.manga }
@@ -91,43 +82,24 @@ fun UpcomingTab() {
     LaunchedEffect(Unit) { load() }
 
     when (val s = state) {
-        is UpcomingState.NoApiKey -> CenteredMessage("No ComicVine API key set.\nAdd it via the ⋮ menu → ComicVine API.")
         is UpcomingState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
         is UpcomingState.Empty -> PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    load(clearCache = true)
-                    isRefreshing = false
-                }
-            },
+            onRefresh = { scope.launch { isRefreshing = true; load(); isRefreshing = false } },
         ) {
             CenteredMessage("No upcoming releases found for your library.\nPull to refresh.")
         }
         is UpcomingState.Error -> PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    load(clearCache = true)
-                    isRefreshing = false
-                }
-            },
+            onRefresh = { scope.launch { isRefreshing = true; load(); isRefreshing = false } },
         ) {
             CenteredMessage("Error: ${s.message}\nPull to refresh.")
         }
         is UpcomingState.Success -> PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    load(clearCache = true)
-                    isRefreshing = false
-                }
-            },
+            onRefresh = { scope.launch { isRefreshing = true; load(); isRefreshing = false } },
         ) {
             UpcomingList(s.days)
         }
@@ -138,9 +110,7 @@ fun UpcomingTab() {
 private fun UpcomingList(days: List<UpcomingDay>) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         days.forEach { day ->
-            item(key = day.date.toString()) {
-                DateHeader(day = day)
-            }
+            item(key = day.date.toString()) { DateHeader(day = day) }
             items(
                 items = day.issues,
                 key = { "${it.mangaId}-${it.storeDate}-${it.issueNumber}" },
@@ -155,8 +125,6 @@ private fun UpcomingList(days: List<UpcomingDay>) {
 private fun DateHeader(day: UpcomingDay) {
     val today = LocalDate.now()
     val label = when {
-        day.datePrecision == DatePrecision.MONTH_ONLY -> day.displayDate
-        day.datePrecision == DatePrecision.YEAR_ONLY -> day.displayDate
         day.date == today -> "Today"
         day.date == today.plusDays(1) -> "Tomorrow"
         else -> {
@@ -172,7 +140,6 @@ private fun DateHeader(day: UpcomingDay) {
             "${day.date.format(formatter)}$suffix"
         }
     }
-
     Text(
         text = label,
         style = MaterialTheme.typography.titleMedium,
@@ -192,10 +159,9 @@ private fun IssueRow(issue: UpcomingIssue) {
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        val imageUrl = issue.coverUrl ?: issue.thumbnailUrl
         AsyncImage(
             model = ImageRequest.Builder(context)
-                .data(imageUrl)
+                .data(issue.coverUrl ?: issue.thumbnailUrl)
                 .crossfade(true)
                 .build(),
             contentDescription = issue.mangaTitle,
@@ -221,29 +187,12 @@ private fun IssueRow(issue: UpcomingIssue) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!issue.issueTitle.isNullOrBlank() && issue.issueTitle != issue.mangaTitle) {
+            if (!issue.issueTitle.isNullOrBlank()) {
                 Text(
                     text = issue.issueTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (issue.datePrecision != DatePrecision.EXACT) {
-                Text(
-                    text = "Expected: ${issue.displayDate}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            if (!issue.description.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = issue.description.replace(Regex("<[^>]*>"), "").trim(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

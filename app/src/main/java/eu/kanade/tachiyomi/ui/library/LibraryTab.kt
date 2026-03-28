@@ -117,7 +117,6 @@ data object LibraryTab : Tab {
         val state by screenModel.state.collectAsState()
 
         val snackbarHostState = remember { SnackbarHostState() }
-        var showComicVineDialog by remember { mutableStateOf(false) }
 
         val tabTitles = listOf("Library", "Upcoming")
         val pagerState = rememberPagerState { tabTitles.size }
@@ -133,10 +132,6 @@ data object LibraryTab : Tab {
                 snackbarHostState.showSnackbar(context.stringResource(msgRes))
             }
             started
-        }
-
-        if (showComicVineDialog) {
-            ComicVineApiDialog(onDismissRequest = { showComicVineDialog = false })
         }
 
         Scaffold(
@@ -204,10 +199,6 @@ data object LibraryTab : Tab {
                                                 }
                                             }
                                         },
-                                    ),
-                                    AppBar.OverflowAction(
-                                        title = "ComicVine API",
-                                        onClick = { showComicVineDialog = true },
                                     ),
                                 ),
                             )
