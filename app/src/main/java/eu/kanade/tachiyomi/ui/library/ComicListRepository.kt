@@ -17,9 +17,12 @@ class ComicListRepository(context: Context) {
 
     companion object {
         private const val FEED_URL = "https://ncrl.blogspot.com/feeds/posts/default?alt=rss"
+        // Only process posts from this year or last year, ignore old extended forecasts
+        private val MIN_YEAR = LocalDate.now().year - 1
     }
 
-    data class FeedPost(val releaseDate: LocalDate, val titles: List<Pair<String, String?>>)
+    // title, amazonUrl, publisher
+    data class FeedPost(val releaseDate: LocalDate, val titles: List<Triple<String, String?, String?>>)
 
     private fun fetch(url: String): String {
         val connection = URL(url).openConnection() as HttpURLConnection
@@ -50,25 +53,12 @@ class ComicListRepository(context: Context) {
         return entry.substring(0, hashIndex).trim()
     }
 
-    fun resolveAmazonAsin(shortUrl: String): String? {
-        return try {
-            val connection = URL(shortUrl).openConnection() as HttpURLConnection
-            connection.instanceFollowRedirects = false
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "Mihon/1.0")
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            connection.connect()
-            val location = connection.getHeaderField("Location")
-            android.util.Log.d("ComicList", "Redirect for $shortUrl → $location")
-            val asin = Regex("""/(?:dp|gp/product)/([A-Z0-9]{10})""")
-                .find(location ?: "")?.groupValues?.get(1)
-            android.util.Log.d("ComicList", "ASIN: $asin")
-            asin
-        } catch (e: Exception) {
-            android.util.Log.e("ComicList", "ASIN resolve failed for $shortUrl", e)
-            null
-        }
+    // Returns true if this is a Cover A entry (the main cover, not a variant)
+    private fun isCoverA(title: String): Boolean {
+        // If it contains no "(Cover" at all it's a plain entry — keep it
+        if (!title.contains("(Cover")) return true
+        // Keep only Cover A entries
+        return title.contains("(Cover A ") || title.contains("(Cover A)")
     }
 
     private fun parseFeed(xml: String): List<FeedPost> {
@@ -95,17 +85,14 @@ class ComicListRepository(context: Context) {
                                 currentTitle = ""
                                 currentContent = ""
                             }
-
                             tagName == "title" -> inTitle = true
                             inItem && (tagName == "encoded" || tagName == "description") -> inContent = true
                         }
                     }
-
                     XmlPullParser.TEXT -> {
                         if (inTitle) currentTitle += parser.text
                         if (inContent) currentContent += parser.text
                     }
-
                     XmlPullParser.END_TAG -> {
                         val tagName = parser.name ?: ""
                         when {
@@ -114,32 +101,47 @@ class ComicListRepository(context: Context) {
                             tagName == "item" && inItem -> {
                                 try {
                                     val date = parseDateFromTitle(currentTitle)
-                                    android.util.Log.d("ComicList", "Item title: '$currentTitle' → date: $date")
-                                    if (date != null) {
+                                    if (date != null && date.year >= MIN_YEAR) {
+                                        android.util.Log.d("ComicList", "Item: '$currentTitle' → $date")
+                                        val titleList = mutableListOf<Triple<String, String?, String?>>()
                                         val titlePattern = Regex("""<a\s+href="(https?://[^"]+)"[^>]*>([^<]+)</a>""")
-                                        val plainLines = currentContent.split("<br")
-                                        val titleList = mutableListOf<Pair<String, String?>>()
 
-                                        for (line in plainLines) {
-                                            val match = titlePattern.find(line)
-                                            if (match != null) {
-                                                val href = match.groupValues[1]
-                                                val linkText = match.groupValues[2].trim()
-                                                if (linkText.contains('#')) {
-                                                    val amazonUrl = if (href.contains("amzn.to")) href else null
-                                                    val cleanTitle = linkText
+                                        // Extract publisher from <h4> tags — handle both encoded and plain HTML
+                                        // The h4 pattern covers: <h4 ...>PUBLISHER NAME</h4>
+                                        val h4Pattern = Regex("""<h4[^>]*>\s*([A-Z][^<]{2,50}?)\s*</h4>""", RegexOption.IGNORE_CASE)
+
+                                        // Split by <h4> publisher sections
+                                        val publisherSections = currentContent.split(Regex("""(?=<h4)"""))
+                                        for (section in publisherSections) {
+                                            val publisherMatch = h4Pattern.find(section)
+                                            val publisher = publisherMatch?.groupValues?.get(1)
+                                                ?.replace(Regex("<[^>]*>"), "")
+                                                ?.replace("&amp;", "&")
+                                                ?.trim()
+                                                ?.uppercase()
+
+                                            val lines = section.split("<br")
+                                            for (line in lines) {
+                                                val match = titlePattern.find(line)
+                                                if (match != null) {
+                                                    val href = match.groupValues[1]
+                                                    val linkText = match.groupValues[2].trim()
+                                                    if (linkText.contains('#') && isCoverA(linkText)) {
+                                                        val amazonUrl = if (href.contains("amzn.to")) href else null
+                                                        val cleanTitle = linkText
+                                                            .replace(Regex(""",\s*\$[\d.]+.*$"""), "")
+                                                            .replace(Regex(""",\s*AR.*$"""), "")
+                                                            .trim()
+                                                        titleList.add(Triple(cleanTitle, amazonUrl, publisher))
+                                                    }
+                                                } else {
+                                                    val plain = line.replace(Regex("<[^>]*>"), "").trim()
                                                         .replace(Regex(""",\s*\$[\d.]+.*$"""), "")
                                                         .replace(Regex(""",\s*AR.*$"""), "")
                                                         .trim()
-                                                    titleList.add(Pair(cleanTitle, amazonUrl))
-                                                }
-                                            } else {
-                                                val plain = line.replace(Regex("<[^>]*>"), "").trim()
-                                                    .replace(Regex(""",\s*\$[\d.]+.*$"""), "")
-                                                    .replace(Regex(""",\s*AR.*$"""), "")
-                                                    .trim()
-                                                if (plain.contains('#')) {
-                                                    titleList.add(Pair(plain, null))
+                                                    if (plain.contains('#') && isCoverA(plain)) {
+                                                        titleList.add(Triple(plain, null, publisher))
+                                                    }
                                                 }
                                             }
                                         }
@@ -191,10 +193,7 @@ class ComicListRepository(context: Context) {
                 val xml = fetch(FEED_URL)
                 android.util.Log.d("ComicList", "Fetched ${xml.length} chars from feed")
                 posts.addAll(parseFeed(xml))
-                android.util.Log.d(
-                    "ComicList",
-                    "Parsed ${posts.size} posts with ${posts.sumOf { it.titles.size }} total titles"
-                )
+                android.util.Log.d("ComicList", "Parsed ${posts.size} posts with ${posts.sumOf { it.titles.size }} total titles")
             } catch (e: Exception) {
                 android.util.Log.e("ComicList", "Feed fetch failed", e)
                 return@withContext emptyList()
@@ -208,8 +207,7 @@ class ComicListRepository(context: Context) {
             val allIssues = mutableListOf<UpcomingIssue>()
 
             for (post in posts) {
-                android.util.Log.d("ComicList", "Processing ${post.titles.size} titles for ${post.releaseDate}")
-                for ((rawTitle, amazonUrl) in post.titles) {
+                for ((rawTitle, amazonUrl, publisher) in post.titles) {
                     val seriesName = extractSeriesName(rawTitle) ?: continue
                     val matchedManga = libraryManga.firstOrNull { matchesManga(seriesName, it) }
                         ?: continue
@@ -220,15 +218,7 @@ class ComicListRepository(context: Context) {
                     val issueTitle = Regex("""#[\d\w.]+\s+(.+?)(?:\s*\(|$)""")
                         .find(rawTitle)?.groupValues?.get(1)?.trim() ?: ""
 
-                    // Resolve Amazon cover image for matched issues only
-                    val coverUrl = if (amazonUrl != null) {
-                        val asin = resolveAmazonAsin(amazonUrl)
-                        if (asin != null) {
-                            "https://images-na.ssl-images-amazon.com/images/P/$asin.jpg"
-                        } else null
-                    } else null
-
-                    android.util.Log.d("ComicList", "  Match: '${matchedManga.title}' ← '$rawTitle' cover=$coverUrl")
+                    android.util.Log.d("ComicList", "Match: '${matchedManga.title}' #$issueNumber publisher=$publisher")
 
                     allIssues.add(
                         UpcomingIssue(
@@ -240,9 +230,10 @@ class ComicListRepository(context: Context) {
                             storeDate = post.releaseDate,
                             displayDate = formatDate(post.releaseDate),
                             datePrecision = DatePrecision.EXACT,
-                            coverUrl = coverUrl,
+                            coverUrl = null,
                             description = null,
                             amazonUrl = amazonUrl,
+                            publisher = publisher,
                         ),
                     )
                 }
@@ -250,8 +241,12 @@ class ComicListRepository(context: Context) {
 
             android.util.Log.d("ComicList", "Total matches: ${allIssues.size}")
 
-            allIssues
-                .distinctBy { "${it.mangaId}-${it.storeDate}-${it.issueNumber}" }
+            // Deduplicate — prefer entries with known publisher over null
+            val deduped = allIssues
+                .groupBy { "${it.mangaId}-${it.storeDate}-${it.issueNumber}" }
+                .map { (_, dupes) -> dupes.firstOrNull { it.publisher != null } ?: dupes.first() }
+
+            deduped
                 .groupBy { it.storeDate }
                 .map { (date, issues) ->
                     val first = issues.first()
@@ -262,7 +257,7 @@ class ComicListRepository(context: Context) {
                         issues = issues.sortedBy { it.mangaTitle },
                     )
                 }
-                .sortedByDescending { it.date }
+                .sortedBy { it.date }
         }
     }
 }

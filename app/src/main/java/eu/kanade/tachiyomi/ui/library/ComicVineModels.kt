@@ -20,6 +20,7 @@ data class UpcomingIssue(
     val coverUrl: String?,
     val description: String?,
     val amazonUrl: String? = null,
+    val publisher: String? = null,
 )
 
 data class UpcomingDay(
