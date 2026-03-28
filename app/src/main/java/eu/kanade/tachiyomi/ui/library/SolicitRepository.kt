@@ -82,106 +82,293 @@ class SolicitRepository(context: Context) {
         return "https://bleedingcool.com/comics/$publisherSlug-$monthName-$year-solicits-and-solicitations/"
     }
 
-    private fun parseVariantArtists(metaLines: List<String>): List<String> {
-        val artists = mutableListOf<String>()
+    private fun String.toTitleCase(): String =
+        lowercase().split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+
+    private fun splitArtistNames(raw: String): List<String> {
+        return raw
+            .replace(Regex("""\band\b""", RegexOption.IGNORE_CASE), ",")
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.length < 60 }
+            .map { it.toTitleCase() }
+    }
+
+    private fun isAllCapsNameList(line: String): Boolean {
+        val trimmed = line.trim()
+        val withoutAnd = trimmed.replace(Regex("""\band\b""", RegexOption.IGNORE_CASE), "").trim()
+        return withoutAnd.isNotBlank() &&
+            withoutAnd == withoutAnd.uppercase() &&
+            (trimmed.contains(",") || trimmed.contains(" and ", ignoreCase = true)) &&
+            !trimmed.startsWith("$") &&
+            !trimmed.startsWith("On Sale", ignoreCase = true) &&
+            trimmed.length < 150 &&
+            !trimmed.contains("pages") &&
+            !trimmed.contains("$")
+    }
+
+    private fun inferPublisherSlug(seriesName: String): String? {
+        val upper = seriesName.uppercase()
+        if (upper.startsWith("ABSOLUTE ") ||
+            upper.contains("BATMAN") || upper.contains("SUPERMAN") ||
+            upper.contains("WONDER WOMAN") || upper.contains("AQUAMAN") ||
+            upper.contains("GREEN LANTERN") || upper.contains("FLASH") ||
+            upper.contains("NIGHTWING") || upper.contains("CATWOMAN") ||
+            upper.contains("BATGIRL") || upper.contains("BATWOMAN") ||
+            upper.contains("HARLEY QUINN") || upper.contains("POISON IVY") ||
+            upper.contains("JUSTICE LEAGUE") || upper.contains("SUPERGIRL") ||
+            upper.contains("DETECTIVE COMICS") || upper.contains("ACTION COMICS") ||
+            upper.contains("JSA") || upper.contains("LOBO") ||
+            upper.contains("MARTIAN MANHUNTER") || upper.contains("TITANS")
+        ) return "dc-comics-full"
+
+        if (upper.contains("SPIDER-MAN") || upper.contains("SPIDER MAN") ||
+            upper.contains("AVENGERS") || upper.contains("X-MEN") ||
+            upper.contains("WOLVERINE") || upper.contains("IRON MAN") ||
+            upper.contains("CAPTAIN AMERICA") || upper.contains("THOR") ||
+            upper.contains("HULK") || upper.contains("DAREDEVIL") ||
+            upper.contains("FANTASTIC FOUR") || upper.contains("VENOM") ||
+            upper.contains("DEADPOOL") || upper.contains("CAPTAIN MARVEL") ||
+            upper.contains("BLACK PANTHER") || upper.contains("DOCTOR STRANGE")
+        ) return "marvel-comics-full"
+
+        return null
+    }
+
+    private fun buildCoverList(images: List<String>, metaLines: List<String>): List<CoverImage> {
+        var coverArtist: String? = null
+        val variantArtists = mutableListOf<String>()
+        var lastWasCoverArtist = false
+
         for (line in metaLines) {
             val lower = line.lowercase()
+            val trimmed = line.trim()
             when {
-                lower.startsWith("cover artist") -> {
-                    val name = line.substringAfter(":").trim()
-                    if (name.isNotBlank()) artists.add(0, name)
+                lower.startsWith("cover artist") && trimmed.contains(":") -> {
+                    val name = trimmed.substringAfter(":").trim()
+                    if (name.isNotBlank()) coverArtist = name.toTitleCase()
+                    lastWasCoverArtist = true
                 }
-                lower.contains("variant cover") && lower.contains(" by ") -> {
-                    val byPart = line.substringAfter(" by ", "").trim()
-                    if (byPart.isNotBlank()) {
-                        byPart.replace(" and ", ", ").split(",")
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() && !it.startsWith("more") }
-                            .forEach { artists.add(it) }
-                    }
+                lastWasCoverArtist && isAllCapsNameList(trimmed) -> {
+                    splitArtistNames(trimmed).forEach { variantArtists.add(it) }
+                    lastWasCoverArtist = false
                 }
-                lower.startsWith("foil variant") && lower.contains(" by ") -> {
-                    val name = line.substringAfter(" by ").trim()
-                    if (name.isNotBlank()) artists.add(name)
+                lower.startsWith("variant covers by") || lower.startsWith("variant cover by") -> {
+                    val byPart = trimmed.substringAfter(" by ", "").trim()
+                    splitArtistNames(byPart).forEach { variantArtists.add(it) }
+                    lastWasCoverArtist = false
+                }
+                lower.matches(Regex("""^1:\d+.*variant.*cover.*by .+""")) -> {
+                    val name = trimmed.substringAfterLast(" by ").trim()
+                    if (name.isNotBlank()) variantArtists.add(name.toTitleCase())
+                    lastWasCoverArtist = false
+                }
+                lower.startsWith("foil") && lower.contains(" by ") -> {
+                    val name = trimmed.substringAfterLast(" by ").trim()
+                    if (name.isNotBlank()) variantArtists.add(name.toTitleCase())
+                    lastWasCoverArtist = false
                 }
                 lower.startsWith("next level") && lower.contains(" by ") -> {
-                    val name = line.substringAfter(" by ").trim()
-                    if (name.isNotBlank()) artists.add(name)
+                    val name = trimmed.substringAfterLast(" by ").trim()
+                    if (name.isNotBlank()) variantArtists.add(name.toTitleCase())
+                    lastWasCoverArtist = false
+                }
+                lower.startsWith("(w)") || lower.startsWith("(a)") || lower.startsWith("(ca)") -> {
+                    val caMatch = Regex("""\(ca\)\s*([^(]+)""", RegexOption.IGNORE_CASE).find(trimmed)
+                    if (caMatch != null && coverArtist == null) {
+                        coverArtist = caMatch.groupValues[1].trim().toTitleCase()
+                    }
+                    lastWasCoverArtist = false
+                }
+                else -> lastWasCoverArtist = false
+            }
+        }
+
+        if (images.isEmpty()) return emptyList()
+
+        fun isMainCoverImage(url: String): Boolean {
+            val filename = url.substringAfterLast("/").lowercase()
+            return (filename.contains("-main") || filename.contains("_main") ||
+                filename.contains("main-cover") || filename.contains("cover-main")) &&
+                !filename.contains("variant") && !filename.contains("-oto-") &&
+                !filename.contains("_oto_") && !filename.contains("1-25") &&
+                !filename.contains("foil") && !filename.contains("next-level") &&
+                !filename.contains("things-to-come") && !filename.contains("april-drool")
+        }
+
+        fun imageMatchesArtist(imageUrl: String, artistName: String?): Boolean {
+            if (artistName == null) return false
+            val filename = imageUrl.substringAfterLast("/").lowercase()
+            val nameParts = artistName.lowercase()
+                .replace(Regex("""[^a-z\s]"""), " ")
+                .split(" ")
+                .filter { it.length > 2 }
+            return nameParts.any { part -> filename.contains(part) }
+        }
+
+        val mainCoverIndex = images.indexOfFirst { isMainCoverImage(it) }
+        val result = mutableListOf<CoverImage>()
+        val usedImageIndices = mutableSetOf<Int>()
+
+        if (mainCoverIndex >= 0) {
+            result.add(CoverImage(url = images[mainCoverIndex], artist = coverArtist))
+            usedImageIndices.add(mainCoverIndex)
+        }
+
+        for (variantArtist in variantArtists) {
+            val matchIdx = images.indices.firstOrNull { idx ->
+                idx !in usedImageIndices && imageMatchesArtist(images[idx], variantArtist)
+            }
+            if (matchIdx != null) {
+                result.add(CoverImage(url = images[matchIdx], artist = variantArtist))
+                usedImageIndices.add(matchIdx)
+            }
+        }
+
+        if (mainCoverIndex < 0) {
+            val matchIdx = images.indices.firstOrNull { idx ->
+                idx !in usedImageIndices && imageMatchesArtist(images[idx], coverArtist)
+            }
+            if (matchIdx != null) {
+                result.add(0, CoverImage(url = images[matchIdx], artist = coverArtist))
+                usedImageIndices.add(matchIdx)
+            }
+        }
+
+        images.indices.filter { it !in usedImageIndices }.forEach { idx ->
+            result.add(CoverImage(url = images[idx], artist = null))
+        }
+
+        android.util.Log.d("Solicit", "  Covers: ${result.map { "${it.artist}→${it.url.takeLast(30)}" }}")
+        return result
+    }
+
+    private fun parseWriterArtist(metaLines: List<String>): Pair<String?, String?> {
+        var writer: String? = null
+        var artist: String? = null
+
+        for (line in metaLines) {
+            val lower = line.lowercase()
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("Writer:") || trimmed.startsWith("Writer(s):") -> {
+                    writer = trimmed.removePrefix("Writer(s):").removePrefix("Writer:").trim().toTitleCase()
+                }
+                trimmed.startsWith("Artist:") || trimmed.startsWith("Artist(s):") -> {
+                    artist = trimmed.removePrefix("Artist(s):").removePrefix("Artist:").trim().toTitleCase()
+                }
+                lower.startsWith("(w)") -> {
+                    val wMatch = Regex("""\(w\)\s*([^(]+)""", RegexOption.IGNORE_CASE).find(trimmed)
+                    val aMatch = Regex("""\(a\)\s*([^(]+)""", RegexOption.IGNORE_CASE).find(trimmed)
+                    if (wMatch != null && writer == null) writer = wMatch.groupValues[1].trim().toTitleCase()
+                    if (aMatch != null && artist == null) artist = aMatch.groupValues[1].trim().toTitleCase()
                 }
             }
         }
-        return artists
+
+        return Pair(writer, artist)
     }
+
+    private fun isMetaLine(line: String): Boolean {
+        val lower = line.lowercase()
+        val trimmed = line.trim()
+        return trimmed.startsWith("Writer") ||
+            trimmed.startsWith("Artist") ||
+            trimmed.startsWith("Cover Artist") ||
+            trimmed.startsWith("On Sale") ||
+            lower.startsWith("variant covers by") ||
+            lower.startsWith("variant cover by") ||
+            lower.startsWith("foil variant") ||
+            lower.startsWith("foil cover") ||
+            lower.startsWith("blank") ||
+            lower.startsWith("next level") ||
+            lower.startsWith("incentive") ||
+            lower.startsWith("(w)") ||
+            lower.startsWith("(a)") ||
+            lower.startsWith("(ca)") ||
+            trimmed.matches(Regex("""^1:\d+.*""")) ||
+            trimmed.matches(Regex("""^\$[\d.]+.*""")) ||
+            trimmed.matches(Regex("""^\d+ pages.*""")) ||
+            trimmed.matches(Regex(""".*\| \d+ pages.*""")) ||
+            isAllCapsNameList(trimmed)
+    }
+
+    private fun stripHtmlAndClean(html: String): String {
+        return html
+            .replace(Regex("""<script[^>]*>.*?</script>""", RegexOption.DOT_MATCHES_ALL), "")
+            .replace(Regex("""<style[^>]*>.*?</style>""", RegexOption.DOT_MATCHES_ALL), "")
+            .replace(Regex("""<figure[^>]*>.*?</figure>""", RegexOption.DOT_MATCHES_ALL), "")
+            .replace(Regex("""<div[^>]*style="[^"]*"[^>]*>""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</p>|</div>|</li>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<[^>]+>"), "")
+            .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&nbsp;", " ").replace("&#8217;", "'").replace("&#8216;", "'")
+            .replace("&#8220;", "\"").replace("&#8221;", "\"").replace("&#8230;", "…")
+            .replace(Regex("""&[a-zA-Z0-9#]+;"""), "")
+            .lines()
+            .filter { line ->
+                val t = line.trim()
+                !t.contains("{") && !t.contains("}") &&
+                    !t.contains("margin:") && !t.contains("float:") &&
+                    !t.contains("padding:") && !t.contains("display:") &&
+                    !t.contains("gallery") && !t.startsWith(".")
+            }
+            .joinToString("\n")
+    }
+
+    private fun isValidCoverUrl(url: String): Boolean =
+        url.contains("/wp-content/uploads/20") &&
+            !url.contains("logo") && !url.contains("avatar") &&
+            !url.contains("author") && !url.contains("cgc") &&
+            !url.contains("bc-logo")
 
     private fun tokenize(html: String): List<Token> {
         val tokens = mutableListOf<Token>()
         val seenUrls = mutableSetOf<String>()
 
-        // We walk through the HTML character by character effectively,
-        // extracting <a href=...><img...></a> blocks for images (full res via href)
-        // and text content between tags for text tokens.
-
-        // Step 1: extract article content
         val articleHtml = Regex(
             """<article[^>]*>(.*?)</article>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         ).find(html)?.groupValues?.get(1) ?: html
 
-        // Step 2: find all <a href="...optimole..."><img...></a> and record their positions + URLs
-        // Use the href (full res) not the img src (thumbnail)
-        val aImgPattern = Regex(
-            """<a\s[^>]*href="([^"]*(?:optimole|bleedingcool\.com/wp-content)[^"]*)"[^>]*>\s*(?:<img[^>]*>\s*)+</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
-
-        // Step 3: find standalone <img> tags not inside <a> (fallback)
-        val imgPattern = Regex("""<img\s[^>]*src="([^"]+)"[^>]*>""", RegexOption.IGNORE_CASE)
-
-        // Build a list of (startIndex, endIndex, imageUrl) for all image elements
         data class ImgSpan(val start: Int, val end: Int, val url: String)
         val imgSpans = mutableListOf<ImgSpan>()
 
+        val aImgPattern = Regex(
+            """<a\s[^>]*href="([^"]*(?:optimole|bleedingcool\.com/wp-content)[^"]*)"[^>]*>[\s\S]*?</a>""",
+            RegexOption.IGNORE_CASE,
+        )
         for (match in aImgPattern.findAll(articleHtml)) {
             val href = match.groupValues[1]
             val extracted = extractImageUrl(href) ?: continue
-            if (extracted.contains("/wp-content/uploads/20") &&
-                !extracted.contains("logo") && !extracted.contains("avatar") &&
-                !extracted.contains("author")
-            ) {
+            if (isValidCoverUrl(extracted)) {
                 imgSpans.add(ImgSpan(match.range.first, match.range.last + 1, extracted))
             }
         }
 
-        // Find standalone imgs not already covered by an <a> span
-        for (match in imgPattern.findAll(articleHtml)) {
-            val alreadyCovered = imgSpans.any { it.start <= match.range.first && match.range.last < it.end }
+        val imgTagPattern = Regex("""<img\s[^>]*src="([^"]+)"[^>]*>""", RegexOption.IGNORE_CASE)
+        for (match in imgTagPattern.findAll(articleHtml)) {
+            val alreadyCovered = imgSpans.any {
+                it.start <= match.range.first && match.range.last < it.end
+            }
             if (alreadyCovered) continue
             val src = match.groupValues[1]
             val extracted = extractImageUrl(src) ?: continue
-            if (extracted.contains("/wp-content/uploads/20") &&
-                !extracted.contains("logo") && !extracted.contains("avatar") &&
-                !extracted.contains("author")
-            ) {
+            if (isValidCoverUrl(extracted)) {
                 imgSpans.add(ImgSpan(match.range.first, match.range.last + 1, extracted))
             }
         }
 
         imgSpans.sortBy { it.start }
 
-        // Step 4: walk the article HTML, emitting tokens in order
         var pos = 0
         val textBuffer = StringBuilder()
 
         fun flushText() {
             if (textBuffer.isNotBlank()) {
-                val decoded = textBuffer.toString()
-                    .replace(Regex("<[^>]+>"), " ")
-                    .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-                    .replace("&nbsp;", " ").replace("&#8217;", "'").replace("&#8216;", "'")
-                    .replace("&#8220;", "\"").replace("&#8221;", "\"").replace("&#8230;", "…")
-                    .replace(Regex("""<br\s*/?>"""), "\n")
-
-                for (line in decoded.lines()) {
+                val cleaned = stripHtmlAndClean(textBuffer.toString())
+                for (line in cleaned.lines()) {
                     val trimmed = line.trim()
                     if (trimmed.isNotEmpty()) tokens.add(Token.Text(trimmed))
                 }
@@ -190,19 +377,12 @@ class SolicitRepository(context: Context) {
         }
 
         for (span in imgSpans) {
-            if (span.start > pos) {
-                textBuffer.append(articleHtml.substring(pos, span.start))
-            }
+            if (span.start > pos) textBuffer.append(articleHtml.substring(pos, span.start))
             flushText()
-            if (seenUrls.add(span.url)) {
-                tokens.add(Token.Image(span.url))
-            }
+            if (seenUrls.add(span.url)) tokens.add(Token.Image(span.url))
             pos = span.end
         }
-
-        if (pos < articleHtml.length) {
-            textBuffer.append(articleHtml.substring(pos))
-        }
+        if (pos < articleHtml.length) textBuffer.append(articleHtml.substring(pos))
         flushText()
 
         return tokens
@@ -213,7 +393,6 @@ class SolicitRepository(context: Context) {
         val issueTitlePattern = Regex("""^([A-Z][A-Z0-9\s/:!&'",.\-]+#\d+[\w.]*)$""")
 
         val tokens = tokenize(html)
-
         val blocks = mutableListOf<IssueBlock>()
         var pendingImages = mutableListOf<String>()
         var currentBlock: IssueBlock? = null
@@ -232,17 +411,7 @@ class SolicitRepository(context: Context) {
                     } else if (currentBlock != null) {
                         val cb = currentBlock!!
                         when {
-                            line.startsWith("Writer") || line.startsWith("Artist") ||
-                                line.startsWith("Cover Artist") || line.startsWith("On Sale") ||
-                                line.startsWith("Variant") || line.startsWith("Foil") ||
-                                line.startsWith("Blank") || line.startsWith("1:") ||
-                                line.startsWith("Next Level") || line.startsWith("Incentive") ||
-                                line.matches(Regex("""^\$[\d.]+.*""")) ||
-                                line.matches(Regex("""^\d+ pages.*""")) ||
-                                line.matches(Regex(""".*\| \d+ pages.*""")) -> {
-                                cb.metaLines.add(line)
-                                inSynopsis = false
-                            }
+                            isMetaLine(line) -> cb.metaLines.add(line)
                             line.length > 50 && !line.all { it.isUpperCase() || !it.isLetter() } -> {
                                 inSynopsis = true
                                 cb.synopsisLines.add(line)
@@ -261,37 +430,20 @@ class SolicitRepository(context: Context) {
         android.util.Log.d("Solicit", "Found ${blocks.size} issue blocks in page")
 
         for (block in blocks) {
-            var writer: String? = null
-            var artist: String? = null
+            val (writer, artist) = parseWriterArtist(block.metaLines)
+            val synopsis = block.synopsisLines
+                .joinToString(" ").trim()
+                .replace(Regex("""\s*\{[^}]*\}"""), "")
+                .replace(Regex("""margin[^;]+;"""), "")
+                .replace(Regex("""float[^;]+;"""), "")
+                .trim()
+                .ifEmpty { null }
 
-            for (line in block.metaLines) {
-                when {
-                    line.startsWith("Writer:") || line.startsWith("Writer(s):") ->
-                        writer = line.removePrefix("Writer(s):").removePrefix("Writer:").trim()
-                    line.startsWith("Artist:") || line.startsWith("Artist(s):") ->
-                        artist = line.removePrefix("Artist(s):").removePrefix("Artist:").trim()
-                }
-            }
-
-            val synopsis = block.synopsisLines.joinToString(" ").trim().ifEmpty { null }
-            val artistNames = parseVariantArtists(block.metaLines)
-            val covers = block.images.mapIndexed { idx, url ->
-                CoverImage(
-                    url = url,
-                    artist = artistNames.getOrNull(idx)?.let { name ->
-                        name.lowercase().split(" ")
-                            .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
-                    },
-                )
-            }
-
+            val covers = buildCoverList(block.images, block.metaLines)
             val info = SolicitInfo(writer = writer, artist = artist, synopsis = synopsis, covers = covers)
             val key = normalizeKey(block.title)
             results[key] = info
-            android.util.Log.d(
-                "Solicit",
-                "  Parsed: '$key' writer=$writer covers=${covers.size} synopsis=${synopsis?.take(40)}",
-            )
+            android.util.Log.d("Solicit", "  Parsed: '$key' writer=$writer covers=${covers.size} synopsis=${synopsis?.take(40)}")
         }
 
         return results
@@ -307,10 +459,66 @@ class SolicitRepository(context: Context) {
     }
 
     private fun makeLookupKey(seriesName: String, issueNumber: String): String {
-        return normalizeKey("${seriesName.uppercase()} #$issueNumber")
+        val cleanName = seriesName
+            .replace(Regex("""\s*\(\d{4}\)\s*"""), "")
+            .trim()
+        return normalizeKey("${cleanName.uppercase()} #$issueNumber")
     }
 
+    private suspend fun lookupInPages(
+        slug: String,
+        seriesName: String,
+        issueNumber: String,
+        releaseDate: LocalDate,
+    ): SolicitInfo? {
+        val monthsToTry = listOf(
+            releaseDate.monthValue to releaseDate.year,
+            releaseDate.minusMonths(1).monthValue to releaseDate.minusMonths(1).year,
+            releaseDate.plusMonths(1).monthValue to releaseDate.plusMonths(1).year,
+        )
+        val lookupKey = makeLookupKey(seriesName, issueNumber)
+        for ((month, year) in monthsToTry) {
+            val pageKey = "$slug-$month-$year"
+            val pageHtml = pageCache.getOrPut(pageKey) {
+                try { fetch(buildUrl(slug, month, year)) }
+                catch (e: Exception) {
+                    android.util.Log.w("Solicit", "Failed to fetch $pageKey: ${e.message}")
+                    ""
+                }
+            }
+            if (pageHtml.isEmpty()) continue
+            val parsed = parsePage(pageHtml)
+            android.util.Log.d("Solicit", "Looking up '$lookupKey' in $pageKey (${parsed.size} entries)")
+            val info = parsed[lookupKey]
+            if (info != null) return info
+        }
+        return null
+    }
+
+    // Used at list load time — only fetches if publisher is known, no inference
     suspend fun getSolicitInfo(
+        seriesName: String,
+        issueNumber: String?,
+        releaseDate: LocalDate,
+        publisher: String?,
+    ): SolicitInfo? = withContext(Dispatchers.IO) {
+        if (issueNumber == null || publisher == null) return@withContext null
+
+        val cacheKey = "${seriesName.lowercase()}-$issueNumber"
+        solicitCache[cacheKey]?.let { return@withContext it }
+
+        val slug = PUBLISHER_SLUGS[publisher.uppercase()] ?: run {
+            android.util.Log.d("Solicit", "No publisher slug for: $publisher")
+            return@withContext null
+        }
+
+        val info = lookupInPages(slug, seriesName, issueNumber, releaseDate)
+        if (info != null) solicitCache[cacheKey] = info
+        info
+    }
+
+    // Used on detail sheet tap — tries known publisher first, then infers
+    suspend fun getSolicitInfoOnDemand(
         seriesName: String,
         issueNumber: String?,
         releaseDate: LocalDate,
@@ -321,41 +529,25 @@ class SolicitRepository(context: Context) {
         val cacheKey = "${seriesName.lowercase()}-$issueNumber"
         solicitCache[cacheKey]?.let { return@withContext it }
 
-        val slug = publisher?.let { PUBLISHER_SLUGS[it.uppercase()] } ?: run {
-            android.util.Log.d("Solicit", "No publisher slug for: $publisher")
+        val slugsToTry = mutableListOf<String>()
+        if (publisher != null) {
+            PUBLISHER_SLUGS[publisher.uppercase()]?.let { slugsToTry.add(it) }
+        }
+        if (slugsToTry.isEmpty()) {
+            inferPublisherSlug(seriesName)?.let { slugsToTry.add(it) }
+        }
+        if (slugsToTry.isEmpty()) {
+            android.util.Log.d("Solicit", "Cannot determine publisher for: $seriesName")
             return@withContext null
         }
 
-        val monthsToTry = listOf(
-            releaseDate.monthValue to releaseDate.year,
-            releaseDate.minusMonths(1).monthValue to releaseDate.minusMonths(1).year,
-            releaseDate.plusMonths(1).monthValue to releaseDate.plusMonths(1).year,
-        )
-
-        for ((month, year) in monthsToTry) {
-            val pageKey = "$slug-$month-$year"
-            val pageHtml = pageCache.getOrPut(pageKey) {
-                try {
-                    fetch(buildUrl(slug, month, year))
-                } catch (e: Exception) {
-                    android.util.Log.w("Solicit", "Failed to fetch $pageKey: ${e.message}")
-                    ""
-                }
-            }
-            if (pageHtml.isEmpty()) continue
-
-            val parsed = parsePage(pageHtml)
-            val lookupKey = makeLookupKey(seriesName, issueNumber)
-            android.util.Log.d("Solicit", "Looking up '$lookupKey' in $pageKey (${parsed.size} entries)")
-
-            val info = parsed[lookupKey]
+        for (slug in slugsToTry) {
+            val info = lookupInPages(slug, seriesName, issueNumber, releaseDate)
             if (info != null) {
                 solicitCache[cacheKey] = info
                 return@withContext info
             }
         }
-
-        android.util.Log.d("Solicit", "No solicit found for $seriesName #$issueNumber")
         null
     }
 }

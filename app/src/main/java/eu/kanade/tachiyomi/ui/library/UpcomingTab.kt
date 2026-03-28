@@ -17,7 +17,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -85,7 +89,7 @@ fun UpcomingTab() {
                 state = UpcomingState.Empty
                 return
             }
-            val days = repo.getUpcomingForLibrary(libraryManga)
+            val days = repo.getUpcomingForLibrary(libraryManga, solicitRepo)
             state = if (days.isEmpty()) UpcomingState.Empty else UpcomingState.Success(days)
         } catch (e: Exception) {
             state = UpcomingState.Error(e.message ?: "Unknown error")
@@ -144,7 +148,6 @@ private fun UpcomingList(
     val recentDays = days.filter { it.date.isBefore(today) }.sortedByDescending { it.date }
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        // Upcoming releases header
         if (futureDays.isNotEmpty()) {
             item(key = "upcoming-header") {
                 Column {
@@ -294,13 +297,13 @@ private fun IssueDetailSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var solicitInfo by remember { mutableStateOf<SolicitInfo?>(null) }
-    var solicitLoading by remember { mutableStateOf(true) }
-    var fullScreenCover by remember { mutableStateOf<CoverImage?>(null) }
+    var solicitInfo by remember(issue) { mutableStateOf<SolicitInfo?>(null) }
+    var solicitLoading by remember(issue) { mutableStateOf(true) }
+    var fullScreenCover by remember(issue) { mutableStateOf<CoverImage?>(null) }
 
     LaunchedEffect(issue) {
         solicitLoading = true
-        solicitInfo = solicitRepo.getSolicitInfo(
+        solicitInfo = solicitRepo.getSolicitInfoOnDemand(
             seriesName = issue.mangaTitle,
             issueNumber = issue.issueNumber,
             releaseDate = issue.storeDate,
@@ -309,8 +312,15 @@ private fun IssueDetailSheet(
         solicitLoading = false
     }
 
-    // Full screen cover viewer
-    fullScreenCover?.let { cover ->
+    // Full screen cover pager
+    fullScreenCover?.let { initialCover ->
+        val allCovers = solicitInfo?.covers?.takeIf { it.isNotEmpty() }
+            ?: listOf(initialCover)
+        val initialIndex = allCovers.indexOf(initialCover).coerceAtLeast(0)
+        val pagerState = rememberPagerState(
+            initialPage = initialIndex,
+            pageCount = { allCovers.size },
+        )
         ModalBottomSheet(
             onDismissRequest = { fullScreenCover = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -321,25 +331,35 @@ private fun IssueDetailSheet(
                     .padding(bottom = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(cover.url)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = cover.artist,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                )
-                cover.artist?.let { artist ->
-                    Text(
-                        text = "Cover by $artist",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp),
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { page ->
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(allCovers[page].url)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = allCovers[page].artist,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
                     )
                 }
+                Text(
+                    text = allCovers.getOrNull(pagerState.currentPage)?.artist
+                        ?.let { "Cover by $it" } ?: "Cover by TBA",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+                Text(
+                    text = if (allCovers.size > 1) "${pagerState.currentPage + 1} / ${allCovers.size}" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
     }
@@ -348,165 +368,149 @@ private fun IssueDetailSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 32.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 32.dp),
         ) {
-            // Cover images row
-            item {
-                val covers = solicitInfo?.covers
-                if (!covers.isNullOrEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp),
-                    ) {
-                        items(covers) { cover ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(cover.url)
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = cover.artist,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .height(240.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .clickable { fullScreenCover = cover },
+            // Cover images
+            val covers = solicitInfo?.covers
+            if (!covers.isNullOrEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                ) {
+                    items(covers) { cover ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(cover.url)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = cover.artist,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .height(185.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { fullScreenCover = cover },
+                            )
+                            cover.artist?.let { artist ->
+                                Text(
+                                    text = artist,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                cover.artist?.let { artist ->
-                                    Text(
-                                        text = artist,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 4.dp),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                             }
                         }
-                    }
-                } else if (!solicitLoading) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(issue.coverUrl ?: issue.thumbnailUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp)
-                            .padding(horizontal = 16.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    )
-                }
-            }
-
-            // Title block
-            item {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text(
-                        text = issue.mangaTitle,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (!issue.issueNumber.isNullOrBlank()) {
-                        Text(
-                            text = "Issue #${issue.issueNumber}" +
-                                if (!issue.issueTitle.isNullOrBlank()) " — ${issue.issueTitle}" else "",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = issue.displayDate,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
-
-            // Loading spinner while fetching solicit data
-            if (solicitLoading) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
                     }
                 }
             } else {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(issue.coverUrl ?: issue.thumbnailUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+            }
+
+            // Title
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(
+                    text = issue.mangaTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (!issue.issueNumber.isNullOrBlank()) {
+                    Text(
+                        text = "Issue #${issue.issueNumber}" +
+                            if (!issue.issueTitle.isNullOrBlank()) " — ${issue.issueTitle}" else "",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = issue.displayDate,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
+            // Loading spinner
+            if (solicitLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                }
+            } else {
                 solicitInfo?.let { info ->
-                    // Credits
-                    item {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            info.writer?.let { writer ->
-                                Row(modifier = Modifier.padding(vertical = 2.dp)) {
-                                    Text(
-                                        text = "Writer  ",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = writer.lowercase().split(" ")
-                                            .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        info.writer?.let { writer ->
+                            Row(modifier = Modifier.padding(vertical = 2.dp)) {
+                                Text(
+                                    text = "Writer  ",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = writer,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            info.artist?.let { a ->
-                                Row(modifier = Modifier.padding(vertical = 2.dp)) {
-                                    Text(
-                                        text = "Artist  ",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = a.lowercase().split(" ")
-                                            .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                        }
+                        info.artist?.let { a ->
+                            Row(modifier = Modifier.padding(vertical = 2.dp)) {
+                                Text(
+                                    text = "Artist  ",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = a,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
-
-                    // Synopsis
                     info.synopsis?.let { synopsis ->
-                        item {
-                            Text(
-                                text = synopsis,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
+                        Text(
+                            text = synopsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
 
-            // Open in library button
-            item {
-                TextButton(
-                    onClick = onGoToManga,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text("Open in Library")
-                }
+            TextButton(
+                onClick = onGoToManga,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text("Open in Library")
             }
         }
     }

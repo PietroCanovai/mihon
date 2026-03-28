@@ -17,6 +17,7 @@ class ComicListRepository(context: Context) {
 
     companion object {
         private const val FEED_URL = "https://ncrl.blogspot.com/feeds/posts/default?alt=rss"
+
         // Only process posts from this year or last year, ignore old extended forecasts
         private val MIN_YEAR = LocalDate.now().year - 1
     }
@@ -85,14 +86,17 @@ class ComicListRepository(context: Context) {
                                 currentTitle = ""
                                 currentContent = ""
                             }
+
                             tagName == "title" -> inTitle = true
                             inItem && (tagName == "encoded" || tagName == "description") -> inContent = true
                         }
                     }
+
                     XmlPullParser.TEXT -> {
                         if (inTitle) currentTitle += parser.text
                         if (inContent) currentContent += parser.text
                     }
+
                     XmlPullParser.END_TAG -> {
                         val tagName = parser.name ?: ""
                         when {
@@ -105,13 +109,10 @@ class ComicListRepository(context: Context) {
                                         android.util.Log.d("ComicList", "Item: '$currentTitle' → $date")
                                         val titleList = mutableListOf<Triple<String, String?, String?>>()
                                         val titlePattern = Regex("""<a\s+href="(https?://[^"]+)"[^>]*>([^<]+)</a>""")
-
-                                        // Extract publisher from <h4> tags — handle both encoded and plain HTML
-                                        // The h4 pattern covers: <h4 ...>PUBLISHER NAME</h4>
-                                        val h4Pattern = Regex("""<h4[^>]*>\s*([A-Z][^<]{2,50}?)\s*</h4>""", RegexOption.IGNORE_CASE)
-
-                                        // Split by <h4> publisher sections
+                                        val h4Pattern =
+                                            Regex("""<h4[^>]*>\s*([A-Z][^<]{2,50}?)\s*</h4>""", RegexOption.IGNORE_CASE)
                                         val publisherSections = currentContent.split(Regex("""(?=<h4)"""))
+
                                         for (section in publisherSections) {
                                             val publisherMatch = h4Pattern.find(section)
                                             val publisher = publisherMatch?.groupValues?.get(1)
@@ -126,7 +127,10 @@ class ComicListRepository(context: Context) {
                                                 if (match != null) {
                                                     val href = match.groupValues[1]
                                                     val linkText = match.groupValues[2].trim()
-                                                    if (linkText.contains('#') && isCoverA(linkText)) {
+                                                    if (linkText.contains('#') &&
+                                                        isCoverA(linkText) &&
+                                                        !isReprint(linkText)
+                                                    ) {
                                                         val amazonUrl = if (href.contains("amzn.to")) href else null
                                                         val cleanTitle = linkText
                                                             .replace(Regex(""",\s*\$[\d.]+.*$"""), "")
@@ -139,7 +143,10 @@ class ComicListRepository(context: Context) {
                                                         .replace(Regex(""",\s*\$[\d.]+.*$"""), "")
                                                         .replace(Regex(""",\s*AR.*$"""), "")
                                                         .trim()
-                                                    if (plain.contains('#') && isCoverA(plain)) {
+                                                    if (plain.contains('#') &&
+                                                        isCoverA(plain) &&
+                                                        !isReprint(plain)
+                                                    ) {
                                                         titleList.add(Triple(plain, null, publisher))
                                                     }
                                                 }
@@ -185,7 +192,10 @@ class ComicListRepository(context: Context) {
         return "$month $day$suffix, ${date.year}"
     }
 
-    suspend fun getUpcomingForLibrary(libraryManga: List<Manga>): List<UpcomingDay> {
+    suspend fun getUpcomingForLibrary(
+        libraryManga: List<Manga>,
+        solicitRepo: SolicitRepository,
+    ): List<UpcomingDay> {
         return withContext(Dispatchers.IO) {
             val posts = mutableListOf<FeedPost>()
 
@@ -193,7 +203,10 @@ class ComicListRepository(context: Context) {
                 val xml = fetch(FEED_URL)
                 android.util.Log.d("ComicList", "Fetched ${xml.length} chars from feed")
                 posts.addAll(parseFeed(xml))
-                android.util.Log.d("ComicList", "Parsed ${posts.size} posts with ${posts.sumOf { it.titles.size }} total titles")
+                android.util.Log.d(
+                    "ComicList",
+                    "Parsed ${posts.size} posts with ${posts.sumOf { it.titles.size }} total titles"
+                )
             } catch (e: Exception) {
                 android.util.Log.e("ComicList", "Feed fetch failed", e)
                 return@withContext emptyList()
@@ -209,6 +222,12 @@ class ComicListRepository(context: Context) {
             for (post in posts) {
                 for ((rawTitle, amazonUrl, publisher) in post.titles) {
                     val seriesName = extractSeriesName(rawTitle) ?: continue
+                    if (seriesName.contains("Absolute Batman", ignoreCase = true) ||
+                        seriesName.contains("Absolute Flash", ignoreCase = true) ||
+                        seriesName.contains("Absolute Green", ignoreCase = true)
+                    ) {
+                        android.util.Log.d("ComicList", "Trying '$seriesName' against: ${libraryManga.filter { it.title.contains("Absolute", ignoreCase = true) }.map { it.title }}")
+                    }
                     val matchedManga = libraryManga.firstOrNull { matchesManga(seriesName, it) }
                         ?: continue
 
@@ -246,7 +265,20 @@ class ComicListRepository(context: Context) {
                 .groupBy { "${it.mangaId}-${it.storeDate}-${it.issueNumber}" }
                 .map { (_, dupes) -> dupes.firstOrNull { it.publisher != null } ?: dupes.first() }
 
-            deduped
+            // Eagerly fetch cover URLs for all matched issues
+            val issuesWithCovers = deduped.map { issue ->
+                if (issue.publisher == null) return@map issue
+                val info = solicitRepo.getSolicitInfo(
+                    seriesName = issue.mangaTitle,
+                    issueNumber = issue.issueNumber,
+                    releaseDate = issue.storeDate,
+                    publisher = issue.publisher,
+                )
+                val mainCoverUrl = info?.covers?.firstOrNull()?.url
+                if (mainCoverUrl != null) issue.copy(coverUrl = mainCoverUrl) else issue
+            }
+
+            issuesWithCovers
                 .groupBy { it.storeDate }
                 .map { (date, issues) ->
                     val first = issues.first()
@@ -260,4 +292,12 @@ class ComicListRepository(context: Context) {
                 .sortedBy { it.date }
         }
     }
+}
+
+private fun isReprint(title: String): Boolean {
+    val lower = title.lowercase()
+    return Regex("""\d+(?:st|nd|rd|th) printing""").containsMatchIn(lower) ||
+        lower.contains("facsimile") ||
+        lower.contains("reprint") ||
+        lower.contains("director's cut")
 }
