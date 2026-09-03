@@ -71,7 +71,10 @@ class SolicitRepository(context: Context) {
         android.util.Log.d("Solicit", "Fetching: $url")
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
-        connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
+        connection.setRequestProperty(
+            "User-Agent",
+            "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+        )
         connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         connection.setRequestProperty("Accept-Language", "en-US,en;q=0.5")
         // Request gzip so we can handle it explicitly
@@ -82,7 +85,12 @@ class SolicitRepository(context: Context) {
 
         return try {
             val responseCode = connection.responseCode
-            android.util.Log.d("Solicit", "Response: $responseCode, Content-Encoding: ${connection.getHeaderField("Content-Encoding")}, Content-Length: ${connection.getHeaderField("Content-Length")}")
+            android.util.Log.d(
+                "Solicit",
+                "Response: $responseCode, Content-Encoding: ${connection.getHeaderField(
+                    "Content-Encoding",
+                )}, Content-Length: ${connection.getHeaderField("Content-Length")}",
+            )
 
             if (responseCode != 200) {
                 android.util.Log.e("Solicit", "HTTP $responseCode for $url")
@@ -156,7 +164,9 @@ class SolicitRepository(context: Context) {
             upper.contains("DETECTIVE COMICS") || upper.contains("ACTION COMICS") ||
             upper.contains("JSA") || upper.contains("LOBO") ||
             upper.contains("MARTIAN MANHUNTER") || upper.contains("TITANS")
-        ) return "dc-comics-full"
+        ) {
+            return "dc-comics-full"
+        }
 
         if (upper.contains("SPIDER-MAN") || upper.contains("SPIDER MAN") ||
             upper.contains("AVENGERS") || upper.contains("X-MEN") ||
@@ -166,7 +176,9 @@ class SolicitRepository(context: Context) {
             upper.contains("FANTASTIC FOUR") || upper.contains("VENOM") ||
             upper.contains("DEADPOOL") || upper.contains("CAPTAIN MARVEL") ||
             upper.contains("BLACK PANTHER") || upper.contains("DOCTOR STRANGE")
-        ) return "marvel-comics-full"
+        ) {
+            return "marvel-comics-full"
+        }
 
         return null
     }
@@ -331,7 +343,7 @@ class SolicitRepository(context: Context) {
                         pendingImages = mutableListOf()
                         inSynopsis = false
                     } else if (currentBlock != null) {
-                        val cb = currentBlock!!
+                        val cb = currentBlock
                         when {
                             isMetaLine(line) -> cb.metaLines.add(line)
                             line.length > 50 && !line.all { it.isUpperCase() || !it.isLetter() } -> {
@@ -365,7 +377,10 @@ class SolicitRepository(context: Context) {
             val info = SolicitInfo(writer = writer, artist = artist, synopsis = synopsis, covers = covers)
             val key = normalizeKey(block.title)
             results[key] = info
-            android.util.Log.d("Solicit", "  Parsed: '$key' writer=$writer covers=${covers.size} synopsis=${synopsis?.take(40)}")
+            android.util.Log.d(
+                "Solicit",
+                "  Parsed: '$key' writer=$writer covers=${covers.size} synopsis=${synopsis?.take(40)}",
+            )
         }
 
         return results
@@ -452,8 +467,10 @@ class SolicitRepository(context: Context) {
 
         fun isMainCoverImage(url: String): Boolean {
             val filename = url.substringAfterLast("/").lowercase()
-            return (filename.contains("-main") || filename.contains("_main") ||
-                filename.contains("main-cover") || filename.contains("cover-main")) &&
+            return (
+                filename.contains("-main") || filename.contains("_main") ||
+                    filename.contains("main-cover") || filename.contains("cover-main")
+                ) &&
                 !filename.contains("variant") && !filename.contains("-oto-") &&
                 !filename.contains("_oto_") && !filename.contains("1-25") &&
                 !filename.contains("foil") && !filename.contains("next-level") &&
@@ -564,8 +581,9 @@ class SolicitRepository(context: Context) {
         for ((month, year) in monthsToTry) {
             val pageKey = "$slug-$month-$year"
             val pageHtml = pageCache.getOrPut(pageKey) {
-                try { fetch(buildUrl(slug, month, year)) }
-                catch (e: Exception) {
+                try {
+                    fetch(buildUrl(slug, month, year))
+                } catch (e: Exception) {
                     android.util.Log.w("Solicit", "Failed to fetch $pageKey: ${e.message}")
                     ""
                 }

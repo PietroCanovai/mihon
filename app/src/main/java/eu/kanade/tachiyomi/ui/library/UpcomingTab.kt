@@ -51,11 +51,9 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import kotlinx.coroutines.launch
-import tachiyomi.domain.manga.interactor.GetLibraryManga
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -75,7 +73,7 @@ fun UpcomingTab() {
     val repo = remember { ComicListRepository(context) }
     val solicitRepo = remember { SolicitRepository(context) }
     val mangaDexRepo = remember { MangaDexRepository(context) }
-    val getLibraryManga = remember { Injekt.get<GetLibraryManga>() }
+    val viewModel = metroViewModel<LibraryUpcomingViewModel>()
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<UpcomingState>(UpcomingState.Loading) }
@@ -86,7 +84,7 @@ fun UpcomingTab() {
         state = UpcomingState.Loading
         solicitRepo.clearCache()
         try {
-            val libraryManga = getLibraryManga.await().map { it.manga }
+            val libraryManga = viewModel.awaitLibraryManga().map { it.manga }
             if (libraryManga.isEmpty()) {
                 state = UpcomingState.Empty
                 return
@@ -153,19 +151,37 @@ fun UpcomingTab() {
         }
         is UpcomingState.Empty -> PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = { scope.launch { isRefreshing = true; load(); isRefreshing = false } },
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    load()
+                    isRefreshing = false
+                }
+            },
         ) {
             CenteredMessage("No upcoming releases found for your library.\nPull to refresh.")
         }
         is UpcomingState.Error -> PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = { scope.launch { isRefreshing = true; load(); isRefreshing = false } },
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    load()
+                    isRefreshing = false
+                }
+            },
         ) {
             CenteredMessage("Error: ${s.message}\nPull to refresh.")
         }
         is UpcomingState.Success -> PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = { scope.launch { isRefreshing = true; load(); isRefreshing = false } },
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    load()
+                    isRefreshing = false
+                }
+            },
         ) {
             UpcomingList(
                 days = s.days,

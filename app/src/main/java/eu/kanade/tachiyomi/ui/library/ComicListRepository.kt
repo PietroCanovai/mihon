@@ -205,7 +205,7 @@ class ComicListRepository(context: Context) {
                 posts.addAll(parseFeed(xml))
                 android.util.Log.d(
                     "ComicList",
-                    "Parsed ${posts.size} posts with ${posts.sumOf { it.titles.size }} total titles"
+                    "Parsed ${posts.size} posts with ${posts.sumOf { it.titles.size }} total titles",
                 )
             } catch (e: Exception) {
                 android.util.Log.e("ComicList", "Feed fetch failed", e)
@@ -226,7 +226,12 @@ class ComicListRepository(context: Context) {
                         seriesName.contains("Absolute Flash", ignoreCase = true) ||
                         seriesName.contains("Absolute Green", ignoreCase = true)
                     ) {
-                        android.util.Log.d("ComicList", "Trying '$seriesName' against: ${libraryManga.filter { it.title.contains("Absolute", ignoreCase = true) }.map { it.title }}")
+                        android.util.Log.d(
+                            "ComicList",
+                            "Trying '$seriesName' against: ${libraryManga.filter {
+                                it.title.contains("Absolute", ignoreCase = true)
+                            }.map { it.title }}",
+                        )
                     }
                     val matchedManga = libraryManga.firstOrNull { matchesManga(seriesName, it) }
                         ?: continue

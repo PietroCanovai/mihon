@@ -87,7 +87,6 @@
     <string name="spen_next_page">Faqja tjetër</string>
     <string name="spen_previous_page">Faqja e meparshme</string>
     <string name="channel_ext_updates">Përditësimet shtesë</string>
-    <string name="channel_app_updates">Përditësimet e aplikacioneve</string>
     <string name="channel_new_chapters">Përditësimet e kapitullit</string>
     <string name="download_notifier_cache_renewal">Shkarkimet e indeksimit</string>
     <string name="download_notifier_split_page_not_found">Faqja %d nuk u gjet gjatë ndarjes</string>
@@ -420,12 +419,10 @@
     <string name="viewer">Mënyra e leximit</string>
     <string name="transition_next">Tjetra:</string>
     <string name="pref_clear_history">Pastro historinë</string>
-    <string name="notification_update_error">%1$d përditësim(e) dështoi</string>
     <string name="skipped_reason_completed">U anashkalua sepse seria ka përfunduar</string>
     <string name="file_select_cover">Zgjidhni imazhin e kopertinës</string>
     <string name="update_check_open">Hapni në GitHub</string>
     <string name="update_check_confirm">Shkarko</string>
-    <string name="update_check_notification_download_complete">Prekni për të instaluar përditësimin</string>
     <string name="transition_no_previous">Nuk ka kapitull të mëparshëm</string>
     <string name="database_clean">Asgjë për të pastruar</string>
     <string name="notification_incognito_text">Çaktivizo modalitetin e fshehtë</string>
@@ -447,7 +444,6 @@
     <string name="manga_info_expand">Më shumë</string>
     <string name="chapter_settings">Cilësimet e kapitullit</string>
     <string name="crash_screen_title">Ups!</string>
-    <string name="update_check_notification_download_error">Gabim shkarkimi</string>
     <string name="pref_invalidate_download_cache">Anuloni indeksin e shkarkimeve</string>
     <string name="pref_auto_clear_chapter_cache">Pastro memorjen e kapitullit në mbylljen e aplikacionit</string>
     <string name="pref_clear_database">Pastro bazën e të dhënave</string>
@@ -524,7 +520,6 @@
     <string name="battery_optimization_disabled">Optimizimi i baterisë është tashmë i çaktivizuar</string>
     <string name="battery_optimization_setting_activity_not_found">Cilësimet e pajisjes nuk mund të hapeshin</string>
     <string name="check_for_updates">Kontrolloni për përditësime</string>
-    <string name="updated_version">Përditësuar në v%1$s</string>
     <string name="pref_enable_acra">Dërgoni raporte përplasjesh</string>
     <string name="pref_acra_summary">Ndihmon në rregullimin e çdo defekti. Nuk do të dërgohen të dhëna sensitive</string>
     <string name="fdroid_warning">Ndërtimet e F-Droid nuk mbështeten zyrtarisht.
@@ -621,7 +616,6 @@
     <string name="skipped_reason_not_always_update">U anashkalua sepse seritë nuk kërkojnë përditësime</string>
     <string name="file_select_backup">Zgjidhni skedarin rezervë</string>
     <string name="update_check_no_new_updates">Nuk disponohen përditësime të reja</string>
-    <string name="update_check_notification_download_in_progress">Po shkarkohet…</string>
     <string name="update_check_notification_update_available">Versioni i ri në dispozicion!</string>
     <string name="chapter_settings_updated">Cilësimet e kapitullit të parazgjedhur të përditësuara</string>
     <string name="theme_midnightdusk">Perëndim Mesnate</string>

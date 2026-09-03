@@ -172,7 +172,9 @@ class MangaDexRepository(context: Context) {
 
                 val publishAt = try {
                     OffsetDateTime.parse(publishAtStr, DATE_FORMATTER).toLocalDate()
-                } catch (e: Exception) { continue }
+                } catch (e: Exception) {
+                    continue
+                }
 
                 // Include chapters from last 7 days and up to 3 months in future
                 if (publishAt.isBefore(sevenDaysAgo) || publishAt.isAfter(threeMonthsOut)) continue
