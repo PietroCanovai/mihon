@@ -74,6 +74,7 @@ fun UpcomingTab() {
     val navigator = LocalNavigator.currentOrThrow
     val repo = remember { ComicListRepository(context) }
     val solicitRepo = remember { SolicitRepository(context) }
+    val mangaDexRepo = remember { MangaDexRepository(context) }
     val getLibraryManga = remember { Injekt.get<GetLibraryManga>() }
     val scope = rememberCoroutineScope()
 
@@ -83,14 +84,50 @@ fun UpcomingTab() {
 
     suspend fun load() {
         state = UpcomingState.Loading
+        solicitRepo.clearCache()
         try {
             val libraryManga = getLibraryManga.await().map { it.manga }
             if (libraryManga.isEmpty()) {
                 state = UpcomingState.Empty
                 return
             }
-            val days = repo.getUpcomingForLibrary(libraryManga, solicitRepo)
-            state = if (days.isEmpty()) UpcomingState.Empty else UpcomingState.Success(days)
+
+            // Run comics first
+            val comicDays = repo.getUpcomingForLibrary(libraryManga, solicitRepo)
+            val matchedComicIds = comicDays.flatMap { it.issues }.map { it.mangaId }.toSet()
+
+            // Only pass to MangaDex manga that:
+            // 1. Had no comic match
+            // 2. Don't look like Western comics (no "#123" in title, not all-caps)
+            val unmatchedManga = libraryManga.filter { manga ->
+                manga.id !in matchedComicIds &&
+                    manga.source != 0L &&
+                    !manga.title.contains(Regex("""#\d+""")) &&
+                    manga.title != manga.title.uppercase()
+            }
+
+            val mangaDays = if (unmatchedManga.isNotEmpty()) {
+                mangaDexRepo.getUpcomingForLibrary(unmatchedManga)
+            } else {
+                emptyList()
+            }
+
+            // Merge all issues, group by date, sort
+            val allDays = (comicDays + mangaDays)
+                .flatMap { it.issues }
+                .groupBy { it.storeDate }
+                .map { (date, issues) ->
+                    val first = issues.first()
+                    UpcomingDay(
+                        date = date,
+                        displayDate = first.displayDate,
+                        datePrecision = DatePrecision.EXACT,
+                        issues = issues.sortedBy { it.mangaTitle },
+                    )
+                }
+                .sortedBy { it.date }
+
+            state = if (allDays.isEmpty()) UpcomingState.Empty else UpcomingState.Success(allDays)
         } catch (e: Exception) {
             state = UpcomingState.Error(e.message ?: "Unknown error")
         }
@@ -263,7 +300,7 @@ private fun IssueRow(issue: UpcomingIssue, onClick: () -> Unit) {
             )
             if (!issue.issueNumber.isNullOrBlank()) {
                 Text(
-                    text = "Issue #${issue.issueNumber}",
+                    text = "Chapter ${issue.issueNumber}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -374,7 +411,6 @@ private fun IssueDetailSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 32.dp),
         ) {
-            // Cover images
             val covers = solicitInfo?.covers
             if (!covers.isNullOrEmpty()) {
                 LazyRow(
@@ -429,7 +465,6 @@ private fun IssueDetailSheet(
                 )
             }
 
-            // Title
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(
                     text = issue.mangaTitle,
@@ -438,7 +473,7 @@ private fun IssueDetailSheet(
                 )
                 if (!issue.issueNumber.isNullOrBlank()) {
                     Text(
-                        text = "Issue #${issue.issueNumber}" +
+                        text = "Chapter ${issue.issueNumber}" +
                             if (!issue.issueTitle.isNullOrBlank()) " — ${issue.issueTitle}" else "",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -452,7 +487,6 @@ private fun IssueDetailSheet(
                 )
             }
 
-            // Loading spinner
             if (solicitLoading) {
                 Box(
                     modifier = Modifier

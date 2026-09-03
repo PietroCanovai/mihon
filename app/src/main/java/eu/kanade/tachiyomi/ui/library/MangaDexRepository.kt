@@ -27,13 +27,24 @@ data class MangaChapterRelease(
 
 class MangaDexRepository(context: Context) {
 
-    private val mangaIdCache = mutableMapOf<Long, String?>() // libraryMangaId → mangadexId
-    private val chapterCache = mutableMapOf<String, List<MangaChapterRelease>>() // mangadexId → releases
+    private val mangaIdCache = mutableMapOf<Long, String?>()
+    private val chapterCache = mutableMapOf<String, List<MangaChapterRelease>>()
 
     companion object {
         private const val BASE_URL = "https://api.mangadex.org"
         private const val COVERS_URL = "https://uploads.mangadex.org/covers"
         private val DATE_FORMATTER = DateTimeFormatter.ISO_OFFSET_DATE_TIME
+
+        private val BLOCKED_SOURCE_IDS = setOf(
+            0L,
+            4508733312114627536L,
+        )
+    }
+
+    private fun shouldSkip(manga: tachiyomi.domain.manga.model.Manga): Boolean {
+        if (manga.source in BLOCKED_SOURCE_IDS) return true
+        if (manga.title.contains(Regex("""#\d+"""))) return true
+        return false
     }
 
     private fun fetch(url: String): JSONObject {
@@ -44,6 +55,12 @@ class MangaDexRepository(context: Context) {
         connection.connectTimeout = 15000
         connection.readTimeout = 15000
         return try {
+            val responseCode = connection.responseCode
+            if (responseCode != 200) {
+                val error = connection.errorStream?.bufferedReader()?.readText() ?: "no body"
+                android.util.Log.e("MangaDex", "HTTP $responseCode for $url: $error")
+                throw Exception("HTTP $responseCode")
+            }
             val text = connection.inputStream.bufferedReader().readText()
             JSONObject(text)
         } finally {
@@ -52,7 +69,6 @@ class MangaDexRepository(context: Context) {
     }
 
     private fun searchMangaDexId(title: String): Triple<String, String?, String?>? {
-        // Returns Triple(mangadexId, coverUrl, description)
         try {
             val encoded = URLEncoder.encode(title, "UTF-8")
             val url = "$BASE_URL/manga?title=$encoded&limit=5" +
@@ -61,27 +77,22 @@ class MangaDexRepository(context: Context) {
             val json = fetch(url)
             val data = json.optJSONArray("data") ?: return null
 
-            // Find best title match
             val titleUpper = title.uppercase().trim()
             var bestId: String? = null
             var bestScore = Int.MAX_VALUE
             var bestCoverUrl: String? = null
             var bestDescription: String? = null
-            var bestAuthor: String? = null
-            var bestArtist: String? = null
 
             for (i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
                 val id = item.getString("id")
                 val attrs = item.getJSONObject("attributes")
 
-                // Score by title similarity
                 val titles = attrs.getJSONObject("title")
                 val altTitles = attrs.optJSONArray("altTitles")
                 var score = Int.MAX_VALUE
 
-                val allTitleKeys = titles.keys().asSequence().toList()
-                for (key in allTitleKeys) {
+                titles.keys().asSequence().toList().forEach { key ->
                     val candidate = titles.getString(key).uppercase().trim()
                     val dist = levenshtein(titleUpper, candidate)
                     if (dist < score) score = dist
@@ -101,38 +112,23 @@ class MangaDexRepository(context: Context) {
                     bestScore = score
                     bestId = id
 
-                    // Description
                     val desc = attrs.optJSONObject("description")
                     bestDescription = desc?.optString("en")?.takeIf { it.isNotBlank() }
                         ?: desc?.keys()?.asSequence()?.firstOrNull()?.let { desc.optString(it) }
 
-                    // Cover
                     val relationships = item.getJSONArray("relationships")
                     for (k in 0 until relationships.length()) {
                         val rel = relationships.getJSONObject(k)
-                        when (rel.getString("type")) {
-                            "cover_art" -> {
-                                val filename = rel.optJSONObject("attributes")?.optString("fileName")
-                                if (filename != null) {
-                                    bestCoverUrl = "$COVERS_URL/$id/$filename.512.jpg"
-                                }
-                            }
-                            "author" -> {
-                                if (bestAuthor == null) {
-                                    bestAuthor = rel.optJSONObject("attributes")?.optString("name")
-                                }
-                            }
-                            "artist" -> {
-                                if (bestArtist == null) {
-                                    bestArtist = rel.optJSONObject("attributes")?.optString("name")
-                                }
+                        if (rel.getString("type") == "cover_art") {
+                            val filename = rel.optJSONObject("attributes")?.optString("fileName")
+                            if (filename != null) {
+                                bestCoverUrl = "$COVERS_URL/$id/$filename.512.jpg"
                             }
                         }
                     }
                 }
             }
 
-            // Only accept if score is reasonable (less than 30% of title length different)
             val threshold = (titleUpper.length * 0.4).toInt().coerceAtLeast(5)
             if (bestId != null && bestScore <= threshold) {
                 android.util.Log.d("MangaDex", "Matched '$title' → $bestId (score=$bestScore)")
@@ -153,65 +149,52 @@ class MangaDexRepository(context: Context) {
         mangaTitle: String,
         coverUrl: String?,
         description: String?,
-        author: String?,
-        artist: String?,
     ): List<MangaChapterRelease> {
         try {
-            val now = OffsetDateTime.now()
-            val cutoff = now.plusMonths(3).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-            val nowStr = now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-
-            // Get future Japanese chapters + English simulpubs
+            // Get recent + future chapters ordered newest first
+            // This catches both pre-scheduled future chapters and recent releases
             val url = "$BASE_URL/manga/$mangadexId/feed" +
-                "?includeFuturePublishAt=1" +
-                "&includeEmptyPages=0" +
-                "&order[publishAt]=asc" +
-                "&limit=50" +
-                "&originalLanguage[]=ja" +
-                "&publishAtSince=${URLEncoder.encode(nowStr, "UTF-8")}"
+                "?order[publishAt]=desc" +
+                "&limit=10" +
+                "&originalLanguage[]=ja"
 
             val json = fetch(url)
             val data = json.optJSONArray("data") ?: return emptyList()
             val today = LocalDate.now()
+            val sevenDaysAgo = today.minusDays(7)
             val threeMonthsOut = today.plusMonths(3)
             val results = mutableListOf<MangaChapterRelease>()
 
             for (i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
                 val attrs = item.getJSONObject("attributes")
-                val publishAtStr = attrs.optString("publishAt").takeIf { it.isNotBlank() }
-                    ?: continue
+                val publishAtStr = attrs.optString("publishAt").takeIf { it.isNotBlank() } ?: continue
 
                 val publishAt = try {
                     OffsetDateTime.parse(publishAtStr, DATE_FORMATTER).toLocalDate()
                 } catch (e: Exception) { continue }
 
-                // Only include future or very recent (today) chapters within 3 months
-                if (publishAt.isBefore(today) || publishAt.isAfter(threeMonthsOut)) continue
-
-                val chapterNumber = attrs.optString("chapter").takeIf { it.isNotBlank() }
-                val chapterTitle = attrs.optString("title").takeIf { it.isNotBlank() }
-                val volume = attrs.optString("volume").takeIf { it.isNotBlank() }
-                val externalUrl = attrs.optString("externalUrl").takeIf { it.isNotBlank() }
+                // Include chapters from last 7 days and up to 3 months in future
+                if (publishAt.isBefore(sevenDaysAgo) || publishAt.isAfter(threeMonthsOut)) continue
 
                 results.add(
                     MangaChapterRelease(
                         mangaId = libraryMangaId,
                         mangaTitle = mangaTitle,
-                        chapterNumber = chapterNumber,
-                        chapterTitle = chapterTitle,
-                        volume = volume,
+                        chapterNumber = attrs.optString("chapter").takeIf { it.isNotBlank() },
+                        chapterTitle = attrs.optString("title").takeIf { it.isNotBlank() },
+                        volume = attrs.optString("volume").takeIf { it.isNotBlank() },
                         publishAt = publishAt,
                         coverUrl = coverUrl,
                         description = description,
-                        author = author,
-                        artist = artist,
-                        externalUrl = externalUrl,
+                        author = null,
+                        artist = null,
+                        externalUrl = attrs.optString("externalUrl").takeIf { it.isNotBlank() },
                     ),
                 )
             }
 
-            android.util.Log.d("MangaDex", "Found ${results.size} upcoming chapters for '$mangaTitle'")
+            android.util.Log.d("MangaDex", "Found ${results.size} chapters for '$mangaTitle'")
             return results
         } catch (e: Exception) {
             android.util.Log.e("MangaDex", "Chapter fetch failed for '$mangaTitle': ${e.message}")
@@ -225,8 +208,12 @@ class MangaDexRepository(context: Context) {
         val allReleases = mutableListOf<MangaChapterRelease>()
 
         for (manga in libraryManga) {
-            // Skip non-Japanese source manga (crude heuristic: skip if title looks Western)
-            // We'll try all manga and let the MangaDex search score filter misses
+            if (shouldSkip(manga)) {
+                android.util.Log.d("MangaDex", "Skipping '${manga.title}' (source=${manga.source})")
+                mangaIdCache[manga.id] = null
+                continue
+            }
+
             val mangadexId = if (mangaIdCache.containsKey(manga.id)) {
                 mangaIdCache[manga.id]
             } else {
@@ -239,8 +226,6 @@ class MangaDexRepository(context: Context) {
                         mangaTitle = manga.title,
                         coverUrl = result.second,
                         description = result.third,
-                        author = null,
-                        artist = null,
                     )
                     if (chapters.isNotEmpty()) {
                         allReleases.addAll(chapters)
@@ -253,7 +238,6 @@ class MangaDexRepository(context: Context) {
                 }
             }
 
-            // If already cached, use cache
             if (mangaIdCache.containsKey(manga.id) && mangadexId != null) {
                 chapterCache[mangadexId]?.let { cached ->
                     if (allReleases.none { it.mangaId == manga.id }) {
@@ -261,16 +245,16 @@ class MangaDexRepository(context: Context) {
                     }
                 }
             }
+
+            Thread.sleep(100)
         }
 
-        // Group by date into UpcomingDay, one entry per manga per date (deduplicate multiple chapters same day)
         allReleases
             .groupBy { it.publishAt }
             .map { (date, releases) ->
                 val issues = releases
                     .groupBy { it.mangaId }
                     .map { (_, mangaReleases) ->
-                        // If multiple chapters same day for same manga, take the first
                         val r = mangaReleases.first()
                         UpcomingIssue(
                             mangaId = r.mangaId,
