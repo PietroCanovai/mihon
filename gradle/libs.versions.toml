@@ -1,7 +1,9 @@
 [versions]
 aboutLibraries = "15.2.0"
 android-desugar = "2.1.5"
-android-gradle = "9.3.2"
+# Fork-local hold: upstream is on 9.3.2, but Android Studio 2025.3.3 syncs no higher than
+# AGP 9.1.0. Raise this to match upstream once the installed Studio supports it.
+android-gradle = "9.1.0"
 androidx-activity-compose = "1.13.0"
 androidx-annotation = "1.10.0"
 androidx-appCompat = "1.8.0"

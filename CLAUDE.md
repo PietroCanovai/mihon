@@ -57,6 +57,12 @@ fork code over keeping a parallel copy.
 
 ### Other fork divergences
 
+- `gradle/libs.versions.toml` — **AGP is pinned to 9.1.0**; upstream is on 9.3.2.
+  Android Studio 2025.3.3 refuses to sync anything above 9.1.0 (`The project is
+  using an incompatible version (AGP 9.3.2) of the Android Gradle plugin`), which
+  breaks the IDE while leaving the command-line build working. Renovate bumps this
+  line often, so expect it to conflict on merges — keep the pin until the installed
+  Studio supports the upstream version, then drop it.
 - `app/build.gradle.kts` — `applicationId = "app.my.mihon"`
 - `i18n/.../base/strings.xml` — `app_name` is `My Mihon`
 - Custom launcher icons in `app/src/main/res/mipmap-*/` and
@@ -119,6 +125,10 @@ blog posts:
   It compiles with a warning. The suggested replacement (`rememberBottomSheetState`)
   is in an alpha Material3 release and upstream has not migrated either, so this is
   intentionally left alone.
+- If Android Studio reports a Gradle problem while `./gradlew` works, check
+  `%LOCALAPPDATA%\Google\AndroidStudio<version>\log\idea.log` — Studio's sync errors
+  are far more specific there than in the IDE's popup, and the two build paths fail
+  for different reasons (Studio enforces an AGP ceiling that the CLI does not).
 - The scraping repositories depend on the HTML structure of third-party sites. When
   the Upcoming tab shows nothing, check logcat tags `ComicList`, `MangaDex` and
   `Solicit` before assuming the matching logic broke.
