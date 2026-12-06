@@ -46,15 +46,15 @@ Everything the fork adds lives in `app/src/main/java/eu/kanade/tachiyomi/ui/libr
 
 | File | Role |
 | --- | --- |
-| `LibraryUpcomingPager.kt` | Tab row + pager that puts the Upcoming page beside upstream's library; packs the tabs at the start on tablets |
-| `UpcomingReleasesPage.kt` | The UI: day-grouped list + `AdaptiveSheet` details on phones, cover grid + detail pane from 720dp wide, cover viewer |
+| `LibraryUpcomingPager.kt` | Tab row + pager that puts the Upcoming page beside upstream's library |
+| `UpcomingReleasesPage.kt` | The UI: day-grouped list on phones, cover grid with writer and artist from 720dp wide; details open in an `AdaptiveSheet` on tap; cover viewer |
 | `UpcomingReleasesViewModel.kt` | Shows the on-disk snapshot at once, refreshes when it's older than 6h or on pull, hides entries no longer in the library |
 | `UpcomingRepository.kt` | Runs the sources (comics first, then solicits and MangaDex in parallel), streams partial results, writes `files/upcoming_releases.json` |
 | `ShippingList.kt` | Chuck's Comic List RSS (ncrl.blogspot.com): HTML posts (`<h4>` publisher + `<br>` lines) and CSV posts, main covers only |
-| `Solicits.kt` | Bleeding Cool "full solicits" articles via the WordPress REST API: credits, synopsis, details and covers per issue |
+| `Solicits.kt` | Bleeding Cool "full solicits" articles via the WordPress REST API: credits, synopsis, details and covers per issue, each cover credit and image marked main or variant |
 | `MangaDexSource.kt` | Recent/scheduled English chapters; IDs from the MangaDex extension's URLs or a title search cached in SharedPreferences |
 | `Titles.kt` | Title normalization and similarity shared by all matching |
-| `UpcomingModels.kt` | `Release`, `ReleaseKind`, `SolicitInfo` (all `@Serializable` for the snapshot) |
+| `UpcomingModels.kt` | `Release`, `ReleaseKind`, `SolicitInfo`, `CoverCredit`, `SolicitCover` (all `@Serializable` for the snapshot; changing them discards the old snapshot once) |
 
 Parsers are pure objects (`ShippingListParser`, `SolicitParser`) with unit tests in
 `app/src/test/java/eu/kanade/tachiyomi/ui/library/upcoming/` built from real feed
