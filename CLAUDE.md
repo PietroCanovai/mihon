@@ -30,6 +30,14 @@ versions and no longer exist.
 
 `assembleDebug` produces per-ABI splits plus `app-universal-debug.apk`.
 
+**The APK for the user's devices comes from `build-apk.cmd`**, which runs
+`:app:assembleRelease` and copies the universal APK to `MyMihon.apk` in the repo root
+(gitignored). Don't hand over a debug APK: debug builds are `app.my.mihon.dev`, which
+installs as a separate empty app instead of updating the installed `app.my.mihon`.
+Release builds are signed with this machine's `~/.android/debug.keystore` (there's no
+`keystore.properties`), which is what the installed app was signed with, so updates go
+through only from this computer and need a higher `versionCode`.
+
 ## Fork-specific code
 
 Everything the fork adds lives in `app/src/main/java/eu/kanade/tachiyomi/ui/library/upcoming/`:

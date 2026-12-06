@@ -15,3 +15,6 @@ local.properties
 
 # macOS specific files
 .DS_Store
+
+# Fork: output of build-apk.cmd
+/MyMihon.apk
