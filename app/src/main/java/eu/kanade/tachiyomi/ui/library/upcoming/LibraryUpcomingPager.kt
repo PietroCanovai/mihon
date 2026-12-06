@@ -10,7 +10,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.runtime.Composable
@@ -18,10 +17,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
-import mihon.presentation.core.util.isTabletUi
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.TabText
 import tachiyomi.presentation.core.i18n.stringResource
@@ -79,7 +76,10 @@ private fun PageTabs(
         stringResource(MR.strings.label_library),
         stringResource(MR.strings.label_upcoming),
     )
-    val tabs = @Composable {
+    PrimaryTabRow(
+        selectedTabIndex = pagerState.currentPage,
+        modifier = modifier,
+    ) {
         titles.forEachIndexed { index, title ->
             Tab(
                 selected = pagerState.currentPage == index,
@@ -88,22 +88,5 @@ private fun PageTabs(
                 unselectedContentColor = MaterialTheme.colorScheme.onSurface,
             )
         }
-    }
-    // Two fixed tabs stretched across a tablet's width are hard to hit and read; keep them packed
-    // at the start like the library's category tabs.
-    if (isTabletUi()) {
-        PrimaryScrollableTabRow(
-            selectedTabIndex = pagerState.currentPage,
-            modifier = modifier,
-            edgePadding = 0.dp,
-            minTabWidth = 160.dp,
-            tabs = tabs,
-        )
-    } else {
-        PrimaryTabRow(
-            selectedTabIndex = pagerState.currentPage,
-            modifier = modifier,
-            tabs = tabs,
-        )
     }
 }
