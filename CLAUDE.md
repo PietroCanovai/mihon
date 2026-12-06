@@ -107,8 +107,11 @@ fork code over keeping a parallel copy.
   `mipmap-anydpi-v26/` and added `ic_launcher_round.xml`; upstream keeps its
   version in plain `mipmap/`.
 
-Fork commits are tagged with plain version bumps (`v0.1`…`v0.5`) rather than
-upstream's `Release vX.Y.Z` format.
+Fork releases are tagged with plain version bumps (`v0.1`…`v0.6`) rather than
+upstream's `Release vX.Y.Z` format. They are published by hand on the fork, because
+upstream's release workflow only runs on `mihonapp/mihon`: push `main` and the tag, then
+`gh release create vX.Y` with `MyMihon.apk` from `build-apk.cmd` attached as
+`MyMihon-vX.Y.apk` and short plain-language notes.
 
 ## Updating from upstream
 
