@@ -32,12 +32,13 @@ versions and no longer exist.
 
 **The APK for the user's devices comes from `build-apk.cmd`** (double-click; the work is
 in `build-apk.ps1`). It runs `:app:assembleRelease` and copies the universal APK to
-`MyMihon.apk` in the repo root (gitignored), after checking it's signed with the user's
-release key (certificate SHA-256 `a1095508…`, the key of the published releases). On the
-first run it finds that key, asks for its password and writes `keystore.properties`
-(gitignored). Never hand over a debug APK (`app.my.mihon.dev` installs as a separate
-empty app) or one signed with `~/.android/debug.keystore`, which can't update the
-installed app ("package conflicts with an existing package").
+`MyMihon.apk` in the repo root (gitignored), after checking it's signed with this
+machine's `~/.android/debug.keystore` (certificate SHA-256 `48849a4c…`). Since v0.6 that
+is the release key: the installed apps have it, so builds from any other machine or key
+fail with "package conflicts with an existing package". (v0.3 and older were signed with
+the user's own key, certificate `a1095508…`; devices moved off it by backup, reinstall,
+restore.) Never hand over a debug APK: `app.my.mihon.dev` installs as a separate empty
+app.
 
 ## Fork-specific code
 
