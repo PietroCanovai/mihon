@@ -83,6 +83,15 @@ fork code over keeping a parallel copy.
   Studio supports the upstream version, then drop it. With upstream on Kotlin 2.5,
   the older D8 prints `Unexpected error during rewriting of Kotlin metadata`
   warnings for many classes; they are harmless.
+- Extensions are kept independent of official Mihon, which shares installed extension
+  APKs with this app (both marked `Fork:` in the code):
+  - `TrustExtension.isTrusted` — a manually trusted extension stays trusted across
+    versions from the same signer, instead of being untrusted whenever official Mihon
+    updates the shared APK.
+  - `ExtensionLoader.selectExtensionPackage` — a private copy (installer set to
+    "Private") always wins over the shared one, even when the shared one is newer, so
+    official Mihon moving a shared extension to an extensions-lib this build doesn't
+    support can't break it here.
 - `app/build.gradle.kts` — `applicationId = "app.my.mihon"`
 - `i18n/.../base/strings.xml` — `app_name` is `My Mihon`
 - Custom launcher icons in `app/src/main/res/mipmap-*/` and

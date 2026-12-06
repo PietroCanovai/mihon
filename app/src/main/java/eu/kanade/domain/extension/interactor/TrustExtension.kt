@@ -1,7 +1,6 @@
 package eu.kanade.domain.extension.interactor
 
 import android.content.pm.PackageInfo
-import androidx.core.content.pm.PackageInfoCompat
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.source.service.SourcePreferences
 import kotlinx.coroutines.flow.Flow
@@ -21,8 +20,13 @@ class TrustExtension(
 
     fun isTrusted(pkgInfo: PackageInfo, fingerprints: List<String>, stores: List<ExtensionStore>): Boolean {
         val trustedFingerprints = stores.mapTo(HashSet()) { it.signingKey }
-        val key = "${pkgInfo.packageName}:${PackageInfoCompat.getLongVersionCode(pkgInfo)}:${fingerprints.last()}"
-        return trustedFingerprints.any { fingerprints.contains(it) } || key in preferences.trustedExtensions.get()
+        // Fork: trust is kept across versions from the same signer, so official Mihon updating a
+        // shared extension doesn't make it untrusted here. Android only accepts an update signed
+        // with the same key, so the version code adds nothing.
+        val trustedPrefix = "${pkgInfo.packageName}:"
+        val trustedSuffix = ":${fingerprints.last()}"
+        return trustedFingerprints.any { fingerprints.contains(it) } ||
+            preferences.trustedExtensions.get().any { it.startsWith(trustedPrefix) && it.endsWith(trustedSuffix) }
     }
 
     fun trust(pkgName: String, versionCode: Long, signatureHash: String) {

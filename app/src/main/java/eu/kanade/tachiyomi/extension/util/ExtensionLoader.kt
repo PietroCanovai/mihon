@@ -36,9 +36,8 @@ import java.io.IOException
  * running app, so this extension can only be used by the running app and not shared
  * with other apps.
  *
- * When both kinds of extensions are installed with a same package name, shared
- * extension will be used unless the version codes are different. In that case the
- * one with higher version code will be used.
+ * When both kinds of extensions are installed with a same package name, this fork uses the
+ * private one, so another app updating the shared extension can't change what this app loads.
  */
 internal object ExtensionLoader {
 
@@ -451,25 +450,15 @@ internal object ExtensionLoader {
     }
 
     /**
-     * Choose which extension package to use based on version code
+     * Fork: the private copy is this app's own, so it wins even when the shared one is newer.
+     * Otherwise official Mihon updating a shared extension (e.g. to an extensions-lib this build
+     * doesn't support) would replace the copy this app installed and works with.
      *
      * @param shared extension installed to system
      * @param private extension installed to data directory
      */
     private fun selectExtensionPackage(shared: ExtensionInfo?, private: ExtensionInfo?): ExtensionInfo? {
-        when {
-            private == null && shared != null -> return shared
-            shared == null && private != null -> return private
-            shared == null && private == null -> return null
-        }
-
-        return if (PackageInfoCompat.getLongVersionCode(shared!!.packageInfo) >=
-            PackageInfoCompat.getLongVersionCode(private!!.packageInfo)
-        ) {
-            shared
-        } else {
-            private
-        }
+        return private ?: shared
     }
 
     /**
