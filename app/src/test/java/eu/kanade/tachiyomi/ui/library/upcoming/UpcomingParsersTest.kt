@@ -46,6 +46,7 @@ class UpcomingParsersTest {
         )
         entries.first().date shouldBe LocalDate(2026, 12, 16)
         entries.first().link shouldBe "https://ebay.us/4XRInL"
+        entries.first().coverArtist shouldBe "Gianenrico Bonacorsi"
     }
 
     @Test
@@ -93,16 +94,28 @@ class UpcomingParsersTest {
         val batman = solicits.getValue(SolicitParser.issueKey("Absolute Batman", "27"))
         batman.writer shouldBe "Scott Snyder"
         batman.artist shouldBe "Nick Dragotta"
-        batman.coverArtist shouldBe "Nick Dragotta"
+        batman.coverCredits.shouldContainExactly(
+            CoverCredit("Nick Dragotta", isMain = true),
+            CoverCredit("Dike Ruan", isMain = false),
+            CoverCredit("Gabriele Dell'Otto", isMain = false),
+            CoverCredit("Nick Dragotta", isMain = false, note = "Foil"),
+            CoverCredit("Al Gofa", isMain = false, note = "1:25"),
+        )
         batman.details shouldBe "32 pages • $4.99 • On Sale February 10, 2027"
         batman.synopsis shouldBe
             "After the incredible cliffhanger in issue #25, superstars Scott Snyder and Nick Dragotta " +
             "pick up where we left off."
-        batman.covers.shouldContainExactly("https://bleedingcool.com/wp-content/uploads/2026/11/ABSBAT-27-main.jpg")
+        batman.covers.shouldContainExactly(
+            SolicitCover(
+                "https://bleedingcool.com/wp-content/uploads/2026/11/ABSBAT-27-main.jpg",
+                true,
+                "Nick Dragotta",
+            ),
+        )
 
         val wonderWoman = solicits.getValue(SolicitParser.issueKey("Absolute Wonder Woman", "29"))
         wonderWoman.artist shouldBe "Fabiana Mascolo"
-        wonderWoman.coverArtist shouldBe "Hayden Sherman"
+        wonderWoman.coverCredits.shouldContainExactly(CoverCredit("Hayden Sherman", isMain = true))
         wonderWoman.covers shouldBe emptyList()
     }
 
@@ -125,9 +138,9 @@ class UpcomingParsersTest {
 
         val solicits = SolicitParser.parse(html, null)
 
-        solicits.getValue(SolicitParser.issueKey("Batgirl", "26")).covers
+        solicits.getValue(SolicitParser.issueKey("Batgirl", "26")).covers.map { it.url }
             .shouldContainExactly("$upload/Batgirl-26-Main-Talaski-675x1024-1.jpg")
-        solicits.getValue(SolicitParser.issueKey("Nightwing", "145")).covers.shouldContainExactly(
+        solicits.getValue(SolicitParser.issueKey("Nightwing", "145")).covers.map { it.url }.shouldContainExactly(
             "$upload/Nightwing-145-Main-Fornes.jpg",
             "$upload/Nightwing-145-OTO-1-Rossmo-674x1024-1.jpg",
         )
@@ -169,7 +182,113 @@ class UpcomingParsersTest {
 
         val solicit = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Midnight X-Men", "5"))
 
-        solicit.coverArtist shouldBe "Dike Ruan"
+        solicit.coverCredits.shouldContainExactly(
+            CoverCredit("Dike Ruan", isMain = true),
+            CoverCredit("Marcelo Ferreira", isMain = false, note = "Midnight Bloodbath"),
+        )
+    }
+
+    @Test
+    fun `a list of covers starts with the main one and labels the images by artist`() {
+        val upload = "https://bleedingcool.com/wp-content/uploads/2026/09"
+        val html = """
+            <h2>Teen Titans #4</h2>
+            <p>(W) Someone (A) Someone Else<br>
+            Covers: Daniele Di Nicuolo, Javi Fern&aacute;ndez, Chrissie Zullo-Uminga, Eddy Barrows<br>
+            The Titans are back. 32 pgs &bull; $3.99, On Sale December 9, 2026</p>
+            <p><img src="$upload/Teen-Titans-4-OTO-Zullo-Uminga-675x1024-1.jpg">
+            <img src="$upload/Teen-Titans-4-OTO-Barrows-669x1024-1.jpg">
+            <img src="$upload/Teen-Titans-4-Fernandez-Variant-674x1024-1.jpg">
+            <img src="$upload/Teen-Titans-4-Main-675x1024-1.jpg"></p>
+        """.trimIndent()
+
+        val solicit = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Teen Titans", "4"))
+
+        solicit.coverCredits.map { "${it.artist}|${it.isMain}" }.shouldContainExactly(
+            "Daniele Di Nicuolo|true",
+            "Javi Fernández|false",
+            "Chrissie Zullo-Uminga|false",
+            "Eddy Barrows|false",
+        )
+        solicit.synopsis shouldBe "The Titans are back."
+        solicit.covers.map { "${it.url.substringAfterLast('/')}|${it.isMain}|${it.artist}" }.shouldContainExactly(
+            "Teen-Titans-4-Main-675x1024-1.jpg|true|Daniele Di Nicuolo",
+            "Teen-Titans-4-OTO-Zullo-Uminga-675x1024-1.jpg|false|Chrissie Zullo-Uminga",
+            "Teen-Titans-4-OTO-Barrows-669x1024-1.jpg|false|Eddy Barrows",
+            "Teen-Titans-4-Fernandez-Variant-674x1024-1.jpg|false|Javi Fernández",
+        )
+    }
+
+    @Test
+    fun `one credit can name the writer, artist and cover artist`() {
+        val html = "<h2>Wolverine: Paradise #3 (of 5)</h2><p>(W/A/C) Dan Panosian<br>" +
+            "Variant Cover by J. Scott Campbell<br>Variant Cover by Minkyu Jung (1:25)</p>"
+
+        val solicit = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Wolverine: Paradise", "3"))
+
+        solicit.writer shouldBe "Dan Panosian"
+        solicit.artist shouldBe "Dan Panosian"
+        solicit.coverCredits.shouldContainExactly(
+            CoverCredit("Dan Panosian", isMain = true),
+            CoverCredit("J. Scott Campbell", isMain = false),
+            CoverCredit("Minkyu Jung", isMain = false, note = "1:25"),
+        )
+    }
+
+    @Test
+    fun `labeled covers say which is the main one`() {
+        val html = "<h2>Power Rangers #5</h2><p>(W) Someone<br>Covers: Tony Harris (Variant), " +
+            "Gustaffo Vargas (Main), Chris Mooneyham (Connecting Cardstock Variant), TBA (Incentive), " +
+            "N/A (Blank Sketch Variant)</p>"
+
+        val solicit = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Power Rangers", "5"))
+
+        solicit.coverCredits.shouldContainExactly(
+            CoverCredit("Tony Harris", isMain = false),
+            CoverCredit("Gustaffo Vargas", isMain = true),
+            CoverCredit("Chris Mooneyham", isMain = false, note = "Connecting Cardstock"),
+            CoverCredit("TBA", isMain = false, note = "Incentive"),
+        )
+    }
+
+    @Test
+    fun `lettered and variant cover lines credit every cover`() {
+        val upload = "https://bleedingcool.com/wp-content/uploads/2026/09"
+        val html = """
+            <h2>Avengers #2</h2>
+            <p>(W) Chip Zdarsky (A/C) Marco Checchetto<br>
+            Variant Cover by Jonas Scharf<br>
+            Color Block Black Virgin Variant Cover by David Nakayama (1:50)</p>
+            <p><img src="$upload/AVEN2026002-JonasScharfVar.jpg"><img src="$upload/AVEN2026002-Cover.jpg"></p>
+            <h2>Mad X-Men #1</h2>
+            <p>Cover A by Tony S. Daniel<br>
+            Cover B by Simone Di Meo (Character)<br>
+            Cover G by David Nakayama (Virgin Color Block Black, 1:50)</p>
+            <p><img src="$upload/MAXXMEN2026001-cvr-b.jpg"><img src="$upload/MAXXMEN2026001-cov.jpg"></p>
+        """.trimIndent()
+
+        val solicits = SolicitParser.parse(html, null)
+
+        val avengers = solicits.getValue(SolicitParser.issueKey("Avengers", "2"))
+        avengers.artist shouldBe "Marco Checchetto"
+        avengers.coverCredits.shouldContainExactly(
+            CoverCredit("Marco Checchetto", isMain = true),
+            CoverCredit("Jonas Scharf", isMain = false),
+            CoverCredit("David Nakayama", isMain = false, note = "Color Block Black Virgin, 1:50"),
+        )
+        avengers.covers.map { "${it.url.substringAfterLast('/')}|${it.isMain}|${it.artist}" }.shouldContainExactly(
+            "AVEN2026002-Cover.jpg|true|Marco Checchetto",
+            "AVEN2026002-JonasScharfVar.jpg|false|Jonas Scharf",
+        )
+
+        val xMen = solicits.getValue(SolicitParser.issueKey("Mad X-Men", "1"))
+        xMen.coverCredits.shouldContainExactly(
+            CoverCredit("Tony S. Daniel", isMain = true),
+            CoverCredit("Simone Di Meo", isMain = false, note = "Character"),
+            CoverCredit("David Nakayama", isMain = false, note = "Virgin Color Block Black, 1:50"),
+        )
+        xMen.covers.map { it.isMain }.shouldContainExactly(true, false)
+        xMen.synopsis shouldBe null
     }
 
     @Test

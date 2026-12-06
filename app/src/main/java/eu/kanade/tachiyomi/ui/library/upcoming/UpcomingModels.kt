@@ -34,12 +34,22 @@ data class Release(
     /** Series name as the release feed spells it, which matches solicitation headings better. */
     val seriesName: String,
     val publisher: String? = null,
+    /** The regular cover's artist as the release feed names it, for issues without a solicitation. */
+    val coverArtist: String? = null,
     val coverUrl: String? = null,
     val description: String? = null,
     val link: String? = null,
     val solicit: SolicitInfo? = null,
 ) {
     val key: String get() = "$mangaId|$kind|$number|$date"
+
+    /** The solicitation's cover credits, falling back to the release feed for the main cover. */
+    val coverCredits: List<CoverCredit>
+        get() {
+            val solicited = solicit?.coverCredits.orEmpty()
+            if (coverArtist == null || solicited.any { it.isMain }) return solicited
+            return listOf(CoverCredit(coverArtist, isMain = true)) + solicited
+        }
 }
 
 @Immutable
@@ -47,9 +57,28 @@ data class Release(
 data class SolicitInfo(
     val writer: String? = null,
     val artist: String? = null,
-    val coverArtist: String? = null,
+    val coverCredits: List<CoverCredit> = emptyList(),
     val synopsis: String? = null,
     val details: String? = null,
-    val covers: List<String> = emptyList(),
+    /** Cover images, the main one first. */
+    val covers: List<SolicitCover> = emptyList(),
     val articleUrl: String? = null,
+)
+
+/** @property note what sets a variant apart, as the solicitation puts it: `Foil`, `1:25`, ... */
+@Immutable
+@Serializable
+data class CoverCredit(
+    val artist: String,
+    val isMain: Boolean,
+    val note: String? = null,
+)
+
+/** @property artist the credited artist, when the image could be matched to a credit */
+@Immutable
+@Serializable
+data class SolicitCover(
+    val url: String,
+    val isMain: Boolean,
+    val artist: String? = null,
 )

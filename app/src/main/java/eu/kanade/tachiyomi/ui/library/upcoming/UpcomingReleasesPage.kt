@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.ui.library.upcoming
 
 import android.text.format.DateUtils
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,7 +37,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,9 +49,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -91,7 +90,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import tachiyomi.domain.manga.model.MangaCover as LibraryCover
 
-/** Width from which releases show as a cover grid with the selected one's details beside it. */
+/** Width from which releases show as a cover grid. */
 private val ExpandedLayoutMinWidth = 720.dp
 
 @Composable
@@ -136,24 +135,23 @@ fun UpcomingReleasesPage(contentPadding: PaddingValues) {
             }
             else -> BoxWithConstraints(Modifier.fillMaxSize()) {
                 if (maxWidth >= ExpandedLayoutMinWidth) {
-                    ExpandedLayout(
-                        state = state,
-                        sections = sections,
-                        detailWidth = (maxWidth * 0.4f).coerceIn(360.dp, 480.dp),
-                        contentPadding = contentPadding,
-                        onSelect = viewModel::select,
-                        actions = actions,
-                    )
+                    GridLayout(state, sections, contentPadding, onSelect = viewModel::select)
                 } else {
-                    CompactLayout(
-                        state = state,
-                        sections = sections,
-                        contentPadding = contentPadding,
-                        onSelect = viewModel::select,
-                        actions = actions,
-                    )
+                    ListLayout(state, sections, contentPadding, onSelect = viewModel::select)
                 }
             }
+        }
+    }
+
+    state.selected?.let { release ->
+        AdaptiveSheet(onDismissRequest = { viewModel.select(null) }) {
+            ReleaseDetails(
+                release = release,
+                actions = actions,
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = MaterialTheme.padding.medium),
+            )
         }
     }
 
@@ -165,18 +163,16 @@ fun UpcomingReleasesPage(contentPadding: PaddingValues) {
 private class ReleaseActions(
     val onOpenEntry: (Release) -> Unit,
     val onOpenLink: (String) -> Unit,
-    val onOpenCovers: (covers: List<String>, index: Int) -> Unit,
+    val onOpenCovers: (covers: List<SolicitCover>, index: Int) -> Unit,
 )
 
-private data class CoverViewerState(val covers: List<String>, val initialIndex: Int)
+private data class CoverViewerState(val covers: List<SolicitCover>, val initialIndex: Int)
 
 private data class DaySection(val date: LocalDate, val releases: List<Release>)
 
 private class ReleaseSections(val upcoming: List<DaySection>, val recent: List<DaySection>) {
 
     val isEmpty: Boolean get() = upcoming.isEmpty() && recent.isEmpty()
-
-    val first: Release? get() = (upcoming + recent).firstOrNull()?.releases?.firstOrNull()
 
     companion object {
         fun of(releases: List<Release>, today: LocalDate): ReleaseSections {
@@ -193,12 +189,11 @@ private class ReleaseSections(val upcoming: List<DaySection>, val recent: List<D
 }
 
 @Composable
-private fun CompactLayout(
+private fun ListLayout(
     state: UpcomingReleasesViewModel.State,
     sections: ReleaseSections,
     contentPadding: PaddingValues,
-    onSelect: (Release?) -> Unit,
-    actions: ReleaseActions,
+    onSelect: (Release) -> Unit,
 ) {
     FastScrollLazyColumn(contentPadding = contentPadding) {
         item(key = "status") { StatusLine(state) }
@@ -215,70 +210,31 @@ private fun CompactLayout(
             }
         }
     }
-
-    state.selected?.let { release ->
-        AdaptiveSheet(onDismissRequest = { onSelect(null) }) {
-            ReleaseDetails(
-                release = release,
-                actions = actions,
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = MaterialTheme.padding.medium),
-            )
-        }
-    }
 }
 
 @Composable
-private fun ExpandedLayout(
+private fun GridLayout(
     state: UpcomingReleasesViewModel.State,
     sections: ReleaseSections,
-    detailWidth: Dp,
     contentPadding: PaddingValues,
-    onSelect: (Release?) -> Unit,
-    actions: ReleaseActions,
+    onSelect: (Release) -> Unit,
 ) {
-    // The pane always has something to show; nothing is stored until the user picks a release.
-    val shown = state.selected ?: sections.first
     val bottomPadding = contentPadding.calculateBottomPadding()
-
-    Row(Modifier.fillMaxSize()) {
-        FastScrollLazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 150.dp),
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(
-                start = MaterialTheme.padding.medium,
-                end = MaterialTheme.padding.medium,
-                bottom = bottomPadding + MaterialTheme.padding.medium,
-            ),
-            bottomContentPadding = bottomPadding,
-            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
-            verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
-        ) {
-            fullWidthItem("status") { StatusLine(state) }
-            releaseGrid("Upcoming", sections.upcoming, shown, onSelect)
-            releaseGrid("Recently released", sections.recent, shown, onSelect)
-        }
-        VerticalDivider()
-        Box(
-            modifier = Modifier
-                .width(detailWidth)
-                .fillMaxHeight(),
-        ) {
-            if (shown != null) {
-                ReleaseDetails(
-                    release = shown,
-                    actions = actions,
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            top = MaterialTheme.padding.medium,
-                            bottom =
-                            bottomPadding + MaterialTheme.padding.medium,
-                        ),
-                )
-            }
-        }
+    FastScrollLazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 150.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = MaterialTheme.padding.medium,
+            end = MaterialTheme.padding.medium,
+            bottom = bottomPadding + MaterialTheme.padding.medium,
+        ),
+        bottomContentPadding = bottomPadding,
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+    ) {
+        fullWidthItem("status") { StatusLine(state) }
+        releaseGrid("Upcoming", sections.upcoming, onSelect)
+        releaseGrid("Recently released", sections.recent, onSelect)
     }
 }
 
@@ -289,7 +245,6 @@ private fun LazyGridScope.fullWidthItem(key: String, content: @Composable () -> 
 private fun LazyGridScope.releaseGrid(
     title: String,
     days: List<DaySection>,
-    selected: Release?,
     onSelect: (Release) -> Unit,
 ) {
     if (days.isEmpty()) return
@@ -297,11 +252,7 @@ private fun LazyGridScope.releaseGrid(
     days.forEach { day ->
         fullWidthItem("day-${day.date}") { DayHeader(day) }
         items(items = day.releases, key = { it.key }) { release ->
-            ReleaseCard(
-                release = release,
-                isSelected = release.key == selected?.key,
-                onClick = { onSelect(release) },
-            )
+            ReleaseCard(release = release, onClick = { onSelect(release) })
         }
     }
 }
@@ -424,12 +375,11 @@ private fun ReleaseRow(release: Release, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ReleaseCard(release: Release, isSelected: Boolean, onClick: () -> Unit) {
+private fun ReleaseCard(release: Release, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
-        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        color = Color.Transparent,
     ) {
         Column(Modifier.padding(6.dp)) {
             ReleaseCover(release, Modifier.fillMaxWidth())
@@ -447,8 +397,26 @@ private fun ReleaseCard(release: Release, isSelected: Boolean, onClick: () -> Un
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            CardCredit("Writer", release.solicit?.writer)
+            CardCredit("Artist", release.solicit?.artist)
         }
     }
+}
+
+@Composable
+private fun CardCredit(label: String, name: String?) {
+    if (name == null) return
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(label) }
+            append(" ")
+            append(name)
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -520,10 +488,12 @@ private fun ReleaseDetails(
             }
         }
 
+        val coverCredits = release.coverCredits
+        Credit("Writer", solicit?.writer)
+        Credit("Artist", solicit?.artist)
+        Credit("Main cover", coverCredits.firstOrNull { it.isMain }?.artist)
+        Credit("Variants", coverCredits.filterNot { it.isMain }.joinToString { it.description }.ifEmpty { null })
         if (solicit != null) {
-            Credit("Writer", solicit.writer)
-            Credit("Artist", solicit.artist)
-            Credit("Cover", solicit.coverArtist)
             solicit.details?.let {
                 Text(
                     text = it,
@@ -553,18 +523,35 @@ private fun ReleaseDetails(
                 modifier = Modifier.padding(top = MaterialTheme.padding.medium, bottom = MaterialTheme.padding.small),
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
-                itemsIndexed(covers) { index, url ->
-                    AsyncImage(
-                        model = url,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .height(160.dp)
-                            .width(104.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { actions.onOpenCovers(covers, index) },
-                    )
+                itemsIndexed(covers) { index, cover ->
+                    Column(Modifier.width(104.dp)) {
+                        AsyncImage(
+                            model = cover.url,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .height(160.dp)
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { actions.onOpenCovers(covers, index) },
+                        )
+                        Text(
+                            text = coverKind(cover),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (cover.isMain) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        cover.artist?.let {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -588,7 +575,7 @@ private fun Credit(label: String, value: String?) {
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.width(64.dp),
+            modifier = Modifier.width(88.dp),
         )
         Text(
             text = value,
@@ -636,7 +623,7 @@ private fun CoverViewer(state: CoverViewerState, onDismissRequest: () -> Unit) {
         ) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                 AsyncImage(
-                    model = state.covers[page],
+                    model = state.covers[page].url,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -652,21 +639,26 @@ private fun CoverViewer(state: CoverViewerState, onDismissRequest: () -> Unit) {
             ) {
                 Icon(MaterialSymbols.Rounded.Close, contentDescription = null, tint = Color.White)
             }
-            if (state.covers.size > 1) {
-                Text(
-                    text = "${pagerState.currentPage + 1} / ${state.covers.size}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(MaterialTheme.padding.large)
-                        .border(1.dp, Color.White.copy(alpha = 0.4f), MaterialTheme.shapes.small)
-                        .padding(horizontal = MaterialTheme.padding.small, vertical = 4.dp),
-                )
-            }
+            val cover = state.covers[pagerState.currentPage]
+            val position = "${pagerState.currentPage + 1} / ${state.covers.size}".takeIf { state.covers.size > 1 }
+            val caption = listOfNotNull(coverKind(cover), cover.artist, position).joinToString(" · ")
+            Text(
+                text = caption,
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(MaterialTheme.padding.large)
+                    .border(1.dp, Color.White.copy(alpha = 0.4f), MaterialTheme.shapes.small)
+                    .padding(horizontal = MaterialTheme.padding.small, vertical = 4.dp),
+            )
         }
     }
 }
+
+private fun coverKind(cover: SolicitCover): String = if (cover.isMain) "Main cover" else "Variant"
+
+private val CoverCredit.description: String get() = if (note != null) "$artist ($note)" else artist
 
 private fun numberLabel(release: Release): String? {
     val number = release.number ?: return null

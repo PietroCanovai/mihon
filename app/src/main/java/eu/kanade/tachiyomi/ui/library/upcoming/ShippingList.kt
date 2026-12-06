@@ -23,6 +23,7 @@ internal data class ShippingListEntry(
     val number: String,
     val subtitle: String?,
     val link: String?,
+    val coverArtist: String? = null,
 )
 
 /**
@@ -61,6 +62,7 @@ internal object ShippingListParser {
     private val priceSuffix = Regex(""",\s*(?:\$|AR\b).*$""")
     private val issue = Regex("""^(.+?)\s+#(\d+(?:\.\d+)?[A-Za-z]?)(?![\w.])\s*(.*)$""")
     private val coverLetter = Regex("""\bCover\s+([A-Z]{1,2})\b""")
+    private val mainCoverArtist = Regex("""\(Cover A\s+([^)]+)\)""")
     private val reprint = Regex(
         """\b\d+(?:st|nd|rd|th)\s+Printing\b|Facsimile|Reprint|Director'?s Cut""",
         RegexOption.IGNORE_CASE,
@@ -145,6 +147,7 @@ internal object ShippingListParser {
             number = number,
             subtitle = rest.substringBefore('(').trim().ifEmpty { null },
             link = link,
+            coverArtist = mainCoverArtist.find(rest)?.groupValues?.get(1)?.trim(),
         )
     }
 

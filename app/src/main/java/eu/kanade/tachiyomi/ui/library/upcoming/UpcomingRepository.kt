@@ -110,7 +110,7 @@ class UpcomingRepository(
                     val info = solicitPermits.withPermit {
                         solicits.find(release.seriesName, number, publisher, release.date)
                     } ?: return@launch
-                    found[release.key] = release.copy(solicit = info, coverUrl = info.covers.firstOrNull())
+                    found[release.key] = release.copy(solicit = info, coverUrl = info.covers.firstOrNull()?.url)
                     publish()
                 }
             }
@@ -172,6 +172,7 @@ class UpcomingRepository(
                     date = entry.date,
                     seriesName = entry.seriesName,
                     publisher = entry.publisher,
+                    coverArtist = entry.coverArtist,
                     link = entry.link,
                 )
             }
