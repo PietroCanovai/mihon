@@ -46,14 +46,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.zacsweers.metrox.viewmodel.metroViewModel
-import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import kotlinx.coroutines.launch
+import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.MangaRoute
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -69,7 +68,7 @@ private sealed interface UpcomingState {
 @Composable
 fun UpcomingTab() {
     val context = LocalContext.current
-    val navigator = LocalNavigator.currentOrThrow
+    val navigator = LocalNavigator.current
     val repo = remember { ComicListRepository(context) }
     val solicitRepo = remember { SolicitRepository(context) }
     val mangaDexRepo = remember { MangaDexRepository(context) }
@@ -140,7 +139,7 @@ fun UpcomingTab() {
             onDismiss = { selectedIssue = null },
             onGoToManga = {
                 selectedIssue = null
-                navigator.push(MangaScreen(issue.mangaId))
+                navigator.push(MangaRoute(issue.mangaId))
             },
         )
     }

@@ -127,7 +127,7 @@ private fun FilterItem(filter: Filter<*>, onUpdate: () -> Unit) {
                 heading = filter.name,
             ) {
                 Column {
-                    filter.values.mapIndexed { index, item ->
+                    filter.values.forEachIndexed { index, item ->
                         val sortAscending = filter.state?.ascending
                             ?.takeIf { index == filter.state?.index }
                         SortItem(
@@ -157,7 +157,7 @@ private fun FilterItem(filter: Filter<*>, onUpdate: () -> Unit) {
                 Column {
                     filter.state
                         .filterIsInstance<Filter<*>>()
-                        .map { FilterItem(filter = it, onUpdate = onUpdate) }
+                        .forEach { FilterItem(filter = it, onUpdate = onUpdate) }
                 }
             }
         }
@@ -169,7 +169,7 @@ private fun Int.toTriStateFilter(): TriState {
         Filter.TriState.STATE_IGNORE -> TriState.DISABLED
         Filter.TriState.STATE_INCLUDE -> TriState.ENABLED_IS
         Filter.TriState.STATE_EXCLUDE -> TriState.ENABLED_NOT
-        else -> throw IllegalStateException("Unknown TriState state: $this")
+        else -> TriState.DISABLED
     }
 }
 
