@@ -102,18 +102,30 @@ fork code over keeping a parallel copy.
     "Private") always wins over the shared one, even when the shared one is newer, so
     official Mihon moving a shared extension to an extensions-lib this build doesn't
     support can't break it here.
-- `app/build.gradle.kts` — `applicationId = "app.my.mihon"`
+- The in-app updater checks the fork's releases (`GITHUB_REPO` in `AppUpdateChecker.kt`)
+  and compares their `vX.Y` tags with `BuildConfig.FORK_VERSION`. When the fork has
+  nothing new, `UpstreamReleaseChecker` compares `mihonapp/mihon`'s latest release with
+  `versionName` (the upstream version the fork is based on) and `UpstreamReleaseNotice`
+  (composed in `MainActivity`) shows a dialog until it's dismissed. The updater only
+  exists in builds made with `-Penable-updater`, which `build-apk.ps1` passes.
+- `app/build.gradle.kts` — `applicationId = "app.my.mihon"` and `FORK_VERSION`
 - `i18n/.../base/strings.xml` — `app_name` is `My Mihon`
 - Custom launcher icons in `app/src/main/res/mipmap-*/` and
   `drawable/ic_launcher_background.xml`. Note the fork moved the adaptive icon to
   `mipmap-anydpi-v26/` and added `ic_launcher_round.xml`; upstream keeps its
   version in plain `mipmap/`.
 
-Fork releases are tagged with plain version bumps (`v0.1`…`v0.6`) rather than
+Fork releases are tagged with plain version bumps (`v0.1`…`v0.7`) rather than
 upstream's `Release vX.Y.Z` format. They are published by hand on the fork, because
-upstream's release workflow only runs on `mihonapp/mihon`: push `main` and the tag, then
-`gh release create vX.Y` with `MyMihon.apk` from `build-apk.cmd` attached as
-`MyMihon-vX.Y.apk` and short plain-language notes.
+upstream's release workflow only runs on `mihonapp/mihon`:
+
+1. Set `FORK_VERSION` in `app/build.gradle.kts` to the new version and commit. The
+   updater offers a release only when its tag is newer than the installed
+   `FORK_VERSION`, so a release built without the bump keeps offering itself.
+2. Build with `build-apk.cmd`, push `main`, tag `vX.Y` and push the tag.
+3. `gh release create vX.Y` with `MyMihon.apk` attached as `MyMihon-vX.Y.apk` and short
+   plain-language notes. The in-app update screen shows the notes, so don't write them
+   as download instructions.
 
 ## Updating from upstream
 

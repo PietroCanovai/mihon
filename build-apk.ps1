@@ -15,7 +15,8 @@ function Stop-WithError([string]$message) {
 }
 
 Write-Host 'Building My Mihon (takes a few minutes)...'
-& .\gradlew.bat :app:assembleRelease --console=plain
+# Local builds leave the updater off unless asked; these are the builds it updates.
+& .\gradlew.bat :app:assembleRelease -Penable-updater --console=plain
 if ($LASTEXITCODE -ne 0) { Stop-WithError 'The build failed.' }
 
 $buildTools = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\build-tools" -Directory |

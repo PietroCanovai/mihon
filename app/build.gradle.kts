@@ -39,6 +39,9 @@ android {
 
         versionCode = 39
         versionName = "0.21.3"
+        // Fork: My Mihon's own version, compared by the updater with the vX.Y tags of the fork's
+        // GitHub releases. Bump it for every release.
+        buildConfigField("String", "FORK_VERSION", "\"0.7\"")
 
         buildConfigField("boolean", "TELEMETRY_INCLUDED", "${Config.includeTelemetry}")
         buildConfigField("boolean", "UPDATER_ENABLED", "${Config.enableUpdater}")

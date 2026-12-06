@@ -11,6 +11,7 @@ import tachiyomi.domain.release.interactor.GetApplicationRelease
 @Inject
 class AppUpdateChecker(
     private val getApplicationRelease: GetApplicationRelease,
+    val upstream: UpstreamReleaseChecker,
 ) {
 
     suspend fun checkForUpdate(forceCheck: Boolean = false): GetApplicationRelease.Result {
@@ -25,31 +26,22 @@ class AppUpdateChecker(
                     isFossBuildType,
                     isNightlyBuildType,
                     BuildConfig.COMMIT_COUNT.toInt(),
-                    BuildConfig.VERSION_NAME,
+                    BuildConfig.FORK_VERSION,
                     GITHUB_REPO,
                     forceCheck,
                 ),
             )
+            // Fork: with no update of its own to offer, say whether official Mihon has a newer release.
+            if (result is GetApplicationRelease.Result.NoNewUpdate) upstream.check(forceCheck)
 
             result
         }
     }
 }
 
-val GITHUB_REPO: String by lazy {
-    if (isNightlyBuildType) {
-        "mihonapp/mihon-preview"
-    } else {
-        "mihonapp/mihon"
-    }
-}
+// Fork: updates come from the fork's own releases, tagged with its version (v0.7, ...).
+const val GITHUB_REPO = "PietroCanovai/mihon"
 
-val RELEASE_TAG: String by lazy {
-    if (isNightlyBuildType) {
-        "r${BuildConfig.COMMIT_COUNT}"
-    } else {
-        "v${BuildConfig.VERSION_NAME}"
-    }
-}
+val RELEASE_TAG = "v${BuildConfig.FORK_VERSION}"
 
 val RELEASE_URL = "https://github.com/$GITHUB_REPO/releases/tag/$RELEASE_TAG"

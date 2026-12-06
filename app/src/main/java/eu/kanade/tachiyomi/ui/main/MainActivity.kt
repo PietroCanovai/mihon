@@ -360,6 +360,7 @@ class MainActivity : BaseActivity() {
                     if (isLaunch) CheckForUpdates()
                     ShowOnboarding()
                     ShowDonationCampaign()
+                    UpstreamReleaseNotice()
                 }
             }
         }
