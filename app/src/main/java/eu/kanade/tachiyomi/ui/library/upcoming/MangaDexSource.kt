@@ -1,0 +1,199 @@
+package eu.kanade.tachiyomi.ui.library.upcoming
+
+import android.content.Context
+import androidx.core.content.edit
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import eu.kanade.tachiyomi.network.parseAs
+import eu.kanade.tachiyomi.source.model.SManga
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import logcat.LogPriority
+import okhttp3.CacheControl
+import okhttp3.Headers.Companion.headersOf
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.source.local.isLocal
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+
+/**
+ * Finds recent and scheduled English chapters on MangaDex for library entries.
+ *
+ * Entries read through the MangaDex extension already carry their MangaDex ID in their URL. Others
+ * are looked up by title once, and the result, a match or a miss, is kept on disk so later
+ * refreshes cost a single request per entry.
+ */
+@Inject
+@SingleIn(AppScope::class)
+class MangaDexSource(
+    context: Context,
+    networkHelper: NetworkHelper,
+    private val json: Json,
+    private val sourceManager: SourceManager,
+) {
+
+    // MangaDex allows about 5 requests a second per client and sends browsers to a bot check, so
+    // requests are throttled and identify the app instead of borrowing a browser user agent.
+    private val client = networkHelper.client.newBuilder()
+        .rateLimit(permits = 4, period = 1.seconds)
+        .build()
+    private val headers = headersOf("User-Agent", "MyMihon-Upcoming/1.0")
+    private val ids = context.getSharedPreferences("upcoming_mangadex_ids", Context.MODE_PRIVATE)
+
+    /** Whether [manga] can have chapters on MangaDex worth asking for. */
+    fun isCandidate(manga: Manga): Boolean {
+        return !manga.isLocal() &&
+            manga.source !in COMIC_SOURCE_IDS &&
+            manga.status != SManga.COMPLETED.toLong() &&
+            manga.status != SManga.CANCELLED.toLong() &&
+            // Western comic titles, which the shipping list covers instead
+            !manga.title.contains(issueNumber) &&
+            manga.title != manga.title.uppercase()
+    }
+
+    suspend fun releasesFor(manga: Manga, since: LocalDate): List<Release> {
+        val mangaDexId = resolveId(manga) ?: return emptyList()
+
+        val url = "$API_URL/manga/$mangaDexId/feed".toHttpUrl().newBuilder()
+            .addQueryParameter("translatedLanguage[]", LANGUAGE)
+            .addQueryParameter("publishAtSince", "${since}T00:00:00")
+            .addQueryParameter("order[publishAt]", "asc")
+            .addQueryParameter("limit", "100")
+            .addQueryParameter("includeFutureUpdates", "1")
+            .addContentRatings()
+            .build()
+        val chapters = with(json) {
+            client.newCall(GET(url, headers, CacheControl.FORCE_NETWORK)).awaitSuccess().parseAs<Page<Chapter>>()
+        }.data
+
+        val timeZone = TimeZone.currentSystemDefault()
+        return chapters
+            .groupBy { Instant.parse(it.attributes.publishAt).toLocalDateTime(timeZone).date }
+            .map { (date, sameDay) ->
+                val numbers = sameDay.mapNotNull { it.attributes.chapter }.distinct()
+                    .sortedBy { it.toDoubleOrNull() ?: Double.MAX_VALUE }
+                val first = sameDay.first()
+                Release(
+                    mangaId = manga.id,
+                    mangaTitle = manga.title,
+                    sourceId = manga.source,
+                    thumbnailUrl = manga.thumbnailUrl,
+                    coverLastModified = manga.coverLastModified?.toEpochMilliseconds(),
+                    kind = ReleaseKind.CHAPTER,
+                    number = when (numbers.size) {
+                        0 -> null
+                        1 -> numbers.single()
+                        else -> "${numbers.first()}–${numbers.last()}"
+                    },
+                    title = first.attributes.title?.takeIf { numbers.size <= 1 && it.isNotBlank() },
+                    date = date,
+                    seriesName = manga.title,
+                    publisher = first.attributes.volume?.let { "Vol. $it" },
+                    description = manga.description,
+                    link = first.attributes.externalUrl ?: "https://mangadex.org/chapter/${first.id}",
+                )
+            }
+    }
+
+    private suspend fun resolveId(manga: Manga): String? {
+        if (sourceManager.getOrStub(manga.source).name == "MangaDex") {
+            uuid.find(manga.url)?.let { return it.value }
+        }
+
+        val stored = ids.getString(manga.id.toString(), null)?.split('|')
+        if (stored != null && stored.size == 2) {
+            val (id, checkedAt) = stored
+            if (id.isNotEmpty()) return id
+            val missIsFresh = Clock.System.now() - Instant.fromEpochMilliseconds(checkedAt.toLong()) < RETRY_MISS_AFTER
+            if (missIsFresh) return null
+        }
+
+        val found = search(manga.title)
+        ids.edit { putString(manga.id.toString(), "${found.orEmpty()}|${Clock.System.now().toEpochMilliseconds()}") }
+        return found
+    }
+
+    private suspend fun search(title: String): String? {
+        val url = "$API_URL/manga".toHttpUrl().newBuilder()
+            .addQueryParameter("title", title)
+            .addQueryParameter("limit", "10")
+            .addQueryParameter("order[relevance]", "desc")
+            .addContentRatings()
+            .build()
+        val results = with(json) {
+            client.newCall(GET(url, headers)).awaitSuccess().parseAs<Page<MangaDexManga>>()
+        }.data
+
+        val wanted = Titles.normalize(title)
+        val best = results
+            .map { manga ->
+                val names = manga.attributes.title.values + manga.attributes.altTitles.flatMap { it.values }
+                manga to names.maxOf { Titles.similarity(wanted, Titles.normalize(it)) }
+            }
+            .maxByOrNull { (_, score) -> score }
+
+        if (best == null || best.second < MIN_SIMILARITY) {
+            logcat { "No MangaDex match for '$title' (best ${best?.second})" }
+            return null
+        }
+        logcat(LogPriority.DEBUG) { "Matched '$title' to MangaDex ${best.first.id} (${best.second})" }
+        return best.first.id
+    }
+
+    private fun HttpUrl.Builder.addContentRatings() = apply {
+        // The entry is already in the library, so its rating has been accepted.
+        listOf("safe", "suggestive", "erotica", "pornographic").forEach {
+            addQueryParameter("contentRating[]", it)
+        }
+    }
+
+    @Serializable
+    private data class Page<T>(val data: List<T> = emptyList())
+
+    @Serializable
+    private data class MangaDexManga(val id: String, val attributes: MangaAttributes)
+
+    @Serializable
+    private data class MangaAttributes(
+        val title: Map<String, String> = emptyMap(),
+        val altTitles: List<Map<String, String>> = emptyList(),
+    )
+
+    @Serializable
+    private data class Chapter(val id: String, val attributes: ChapterAttributes)
+
+    @Serializable
+    private data class ChapterAttributes(
+        val chapter: String? = null,
+        val title: String? = null,
+        val volume: String? = null,
+        val externalUrl: String? = null,
+        val publishAt: String,
+    )
+
+    private companion object {
+        const val API_URL = "https://api.mangadex.org"
+        const val LANGUAGE = "en"
+        const val MIN_SIMILARITY = 0.85
+        val RETRY_MISS_AFTER = 30.days
+        val issueNumber = Regex("""#\d""")
+        val uuid = Regex("""[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}""")
+
+        /** A comics source in this library whose entries MangaDex can't have. */
+        val COMIC_SOURCE_IDS = setOf(4508733312114627536L)
+    }
+}

@@ -1,0 +1,191 @@
+package eu.kanade.tachiyomi.ui.library.upcoming
+
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.doubles.shouldBeGreaterThan
+import io.kotest.matchers.doubles.shouldBeLessThan
+import io.kotest.matchers.maps.shouldContainKey
+import io.kotest.matchers.shouldBe
+import kotlinx.datetime.LocalDate
+import org.junit.jupiter.api.Test
+
+class UpcomingParsersTest {
+
+    private fun rss(vararg items: Pair<String, String>): String {
+        val body = items.joinToString("") { (title, html) ->
+            "<item><title>$title</title><description>${html.escapeXml()}</description></item>"
+        }
+        return """<?xml version="1.0"?><rss><channel>$body</channel></rss>"""
+    }
+
+    private fun String.escapeXml() = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    @Test
+    fun `reads issues from an HTML shipping list with a written date`() {
+        val html = """
+            <p><strong>Chuck’s New Comic Book Releases List for Wednesday, December 16, 2026</strong> #ComicList</p>
+            <h4 style="border-bottom: 3px solid;">PUBLISHER</h4>
+            TITLE, ISSUE NUMBER, PRICE IN U.S. DOLLARS ("AR" means "ask your retailer for the price")<br />
+            <br />
+            <h4 style="border-bottom: 3px solid;">ALIEN BOOKS</h4>
+            <a href="https://amzn.to/4vhTOFF">Badducks Volume 2 GN</a>, $12.99<br />
+            <a href="https://ebay.us/4XRInL">Zorro Annual #1 (2026)(Cover A Gianenrico Bonacorsi)</a>, $5.99 (find on eBay)<br />
+            <a href="https://ebay.us/4XRInL">Zorro Annual #1 (2026)(Cover B Fico Ossio)</a>, $5.99 (find on eBay)<br />
+            <br />
+            <h4 style="border-bottom: 3px solid;">BAD IDEA</h4>
+            <a href="https://ebay.us/V2Ei15">It Demands Sacrifice #1 (Of 4)(2nd Printing Cover A Adam Pollina Foil Variant)</a>, $9.99<br />
+            <a href="https://ebay.us/hGdKFZ">Planet Death #3 (Of 4)(Cover A Tomas Giorello)</a>, $5.99 (find on eBay)<br />
+            Star Wars|Marvel: Hope Assembles #2 Battle Lines, AR<br />
+        """.trimIndent()
+
+        val entries = ShippingListParser.parse(rss("Chuck’s Comic List forDecember 16, 2026 (2 Weeks Out)" to html))
+
+        entries.map { "${it.publisher}|${it.seriesName}|${it.number}|${it.subtitle}" }.shouldContainExactly(
+            "ALIEN BOOKS|Zorro Annual|1|null",
+            "BAD IDEA|Planet Death|3|null",
+            "BAD IDEA|Star Wars|Marvel: Hope Assembles|2|Battle Lines",
+        )
+        entries.first().date shouldBe LocalDate(2026, 12, 16)
+        entries.first().link shouldBe "https://ebay.us/4XRInL"
+    }
+
+    @Test
+    fun `reads issues from a CSV shipping list`() {
+        val html = """
+            <p>Chuck&#39;s New Comic Book Releases List for Wednesday, December 2, 2026</p>
+            <pre>DATE,PUBLISHER,CODE,TITLE,PRICE
+            12/02/26,ABLAZE PUBLISHING,0726AZ0592,Lycan #1 (Of 3)(Cover A Tim Bradstreet),$5.99
+            12/02/26,ABLAZE PUBLISHING,0726AZ0593,Lycan #1 (Of 3)(Cover B Tim Bradstreet Full Art Variant),AR
+            12/02/26,AIRSHIP,9798897654406,Magic Maker, How To Create Magic Light Novel Volume 3 SC,$15.99
+            12/02/26,ARCHIE COMICS PUBLICATIONS,0826AC0629,Shaquille O&#39;Neal Presents Vengeance #1 (Of 5)(Cover A Ray Anthony Height),$4.99</pre>
+        """.trimIndent()
+
+        val entries = ShippingListParser.parse(
+            rss("Chuck&#39;s New Comic Book Releases List for 12/02/2026 (CSV)" to html),
+        )
+
+        entries.map { "${it.date}|${it.publisher}|${it.seriesName}|${it.number}" }.shouldContainExactly(
+            "2026-12-02|ABLAZE PUBLISHING|Lycan|1",
+            "2026-12-02|ARCHIE COMICS PUBLICATIONS|Shaquille O'Neal Presents Vengeance|1",
+        )
+    }
+
+    @Test
+    fun `reads solicits with credits, synopsis and the covers that follow them`() {
+        val html = """
+            <p>DC Comics Official Full February 2027 Solicits. Find more with this handy dandy solicits tag.</p>
+            <p><a href="https://x.i.optimole.com/w:auto/https://bleedingcool.com/wp-content/uploads/2026/11/catalog-01.jpg"><img src="data:image/svg+xml,x"></a></p>
+            <h2>Absolute Batman #27</h2>
+            <p>(W) Scott Snyder (A/C) Nick Dragotta<br>
+            Variant covers by Dike Ruan, Gabriele Dell'Otto | Foil by Nick Dragotta | 1:25 by Al Gofa<br>
+            After the incredible cliffhanger in issue #25, superstars Scott Snyder and Nick Dragotta pick up where we left off.<br>
+            32 pages &bull; $4.99 &bull; On Sale February 10, 2027</p>
+            <p><a href="https://x.i.optimole.com/w:auto/https://bleedingcool.com/wp-content/uploads/2026/11/ABSBAT-27-main.jpg"><img data-opt-src="https://x.i.optimole.com/w:auto/https://bleedingcool.com/wp-content/uploads/2026/11/ABSBAT-27-main.jpg" src="data:image/svg+xml,x"></a></p>
+            <h2>Absolute Wonder Woman #29</h2>
+            <p>(W) Kelly Thompson (A) Fabiana Mascolo<br>
+            Cover by Hayden Sherman<br>
+            Psycho has thought of nothing but Wonder Woman since she first appeared in the skies over Gateway City.<br>
+            32 pages &bull; $4.99 &bull; On Sale February 24, 2027</p>
+            <style>#gallery-2 { margin: auto; }</style>
+        """.trimIndent()
+
+        val solicits = SolicitParser.parse(html, articleUrl = "https://bleedingcool.com/a/")
+
+        val batman = solicits.getValue(SolicitParser.issueKey("Absolute Batman", "27"))
+        batman.writer shouldBe "Scott Snyder"
+        batman.artist shouldBe "Nick Dragotta"
+        batman.coverArtist shouldBe "Nick Dragotta"
+        batman.details shouldBe "32 pages • $4.99 • On Sale February 10, 2027"
+        batman.synopsis shouldBe
+            "After the incredible cliffhanger in issue #25, superstars Scott Snyder and Nick Dragotta " +
+            "pick up where we left off."
+        batman.covers.shouldContainExactly("https://bleedingcool.com/wp-content/uploads/2026/11/ABSBAT-27-main.jpg")
+
+        val wonderWoman = solicits.getValue(SolicitParser.issueKey("Absolute Wonder Woman", "29"))
+        wonderWoman.artist shouldBe "Fabiana Mascolo"
+        wonderWoman.coverArtist shouldBe "Hayden Sherman"
+        wonderWoman.covers shouldBe emptyList()
+    }
+
+    @Test
+    fun `covers named after an issue are found on either side of its heading`() {
+        val upload = "https://bleedingcool.com/wp-content/uploads/2026/09"
+        val html = """
+            <p><img src="$upload/Catwoman-94-Main-Hardman-674x1024-1.jpg"></p>
+            <h2>Catwoman #94</h2>
+            <p>(W) Someone</p>
+            <p><img src="$upload/Batgirl-26-Main-Talaski-675x1024-1.jpg"></p>
+            <h2>Batgirl #26</h2>
+            <p>(W) Someone</p>
+            <p><img src="$upload/Nightwing-145-OTO-1-Rossmo-674x1024-1.jpg"><img src="$upload/Nightwing-145-Main-Fornes.jpg"></p>
+            <h2>Nightwing #145</h2>
+            <p>(W) Someone</p>
+            <p><img src="$upload/Batman-160-Main.jpg"></p>
+            <h2>Batman #1</h2>
+        """.trimIndent()
+
+        val solicits = SolicitParser.parse(html, null)
+
+        solicits.getValue(SolicitParser.issueKey("Batgirl", "26")).covers
+            .shouldContainExactly("$upload/Batgirl-26-Main-Talaski-675x1024-1.jpg")
+        solicits.getValue(SolicitParser.issueKey("Nightwing", "145")).covers.shouldContainExactly(
+            "$upload/Nightwing-145-Main-Fornes.jpg",
+            "$upload/Nightwing-145-OTO-1-Rossmo-674x1024-1.jpg",
+        )
+        solicits.getValue(SolicitParser.issueKey("Batman", "1")).covers shouldBe emptyList()
+    }
+
+    @Test
+    fun `an unnumbered book ends the issue before it`() {
+        val html = """
+            <h2>Roam #1</h2>
+            <p>(W) Brian K. Vaughan (A/C) Cliff Chiang<br>
+            56 pages &bull; $4.99 &bull; On Sale February 24, 2027</p>
+            <h2>Content OGN</h2>
+            <p>(W) Curt Pires (A/C) Ryan Quackenbush<br>
+            144 pages &bull; $16.99 &bull; On Sale February 24, 2027</p>
+        """.trimIndent()
+
+        val roam = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Roam", "1"))
+
+        roam.writer shouldBe "Brian K. Vaughan"
+        roam.details shouldBe "56 pages • $4.99 • On Sale February 24, 2027"
+    }
+
+    @Test
+    fun `details at the end of a synopsis are split off`() {
+        val html = "<h2>Batgirl #26</h2><p>(W) Tate Brombal (A) Stephen Segovia<br>" +
+            "Daddy dearest. David Cain is back in Gotham. 32 pgs &bull; $3.99, On Sale December 2, 2026</p>"
+
+        val solicit = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Batgirl", "26"))
+
+        solicit.synopsis shouldBe "Daddy dearest. David Cain is back in Gotham."
+        solicit.details shouldBe "32 pgs • $3.99, On Sale December 2, 2026"
+    }
+
+    @Test
+    fun `a cover credit stops at the variant list`() {
+        val html = "<h2>Midnight X-Men #5</h2><p>(W) Jonathan Hickman (A) Matteo Buffagni (C) Dike Ruan | " +
+            "Cover B by Marcelo Ferreira (Midnight Bloodbath Variant)</p>"
+
+        val solicit = SolicitParser.parse(html, null).getValue(SolicitParser.issueKey("Midnight X-Men", "5"))
+
+        solicit.coverArtist shouldBe "Dike Ruan"
+    }
+
+    @Test
+    fun `solicit headings match shipping list spellings`() {
+        val solicits = SolicitParser.parse("<h2>Star Wars|Marvel: Hope Assembles #2 (of 6)</h2><p>Text</p>", null)
+        solicits shouldContainKey SolicitParser.issueKey("Star Wars Marvel Hope Assembles", "02")
+    }
+
+    @Test
+    fun `titles normalize across sites`() {
+        Titles.normalize("Absolute Batman (2024-)") shouldBe "absolute batman"
+        Titles.normalize("The Amazing Spider-Man") shouldBe "amazing spider man"
+        Titles.normalize("Rock & Roll") shouldBe Titles.normalize("Rock and Roll")
+        Titles.normalize("Pokémon Adventures") shouldBe "pokemon adventures"
+        Titles.similarity("one piece", "one piece") shouldBe 1.0
+        Titles.similarity("kagurabachi", "kagura bachi") shouldBeGreaterThan 0.85
+        Titles.similarity("one piece", "one punch man") shouldBeLessThan 0.85
+    }
+}

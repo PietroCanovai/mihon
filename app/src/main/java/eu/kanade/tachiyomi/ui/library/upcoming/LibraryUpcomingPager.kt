@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import eu.kanade.tachiyomi.ui.library.UpcomingTab
 import kotlinx.coroutines.launch
 import mihon.presentation.core.util.isTabletUi
 import tachiyomi.i18n.MR
@@ -64,7 +63,7 @@ fun LibraryUpcomingPager(
         ) { page ->
             when (page) {
                 LIBRARY_PAGE -> libraryPage(pagePadding)
-                UPCOMING_PAGE -> UpcomingTab()
+                UPCOMING_PAGE -> UpcomingReleasesPage(pagePadding)
             }
         }
     }
