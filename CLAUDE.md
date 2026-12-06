@@ -30,13 +30,14 @@ versions and no longer exist.
 
 `assembleDebug` produces per-ABI splits plus `app-universal-debug.apk`.
 
-**The APK for the user's devices comes from `build-apk.cmd`**, which runs
-`:app:assembleRelease` and copies the universal APK to `MyMihon.apk` in the repo root
-(gitignored). Don't hand over a debug APK: debug builds are `app.my.mihon.dev`, which
-installs as a separate empty app instead of updating the installed `app.my.mihon`.
-Release builds are signed with this machine's `~/.android/debug.keystore` (there's no
-`keystore.properties`), which is what the installed app was signed with, so updates go
-through only from this computer and need a higher `versionCode`.
+**The APK for the user's devices comes from `build-apk.cmd`** (double-click; the work is
+in `build-apk.ps1`). It runs `:app:assembleRelease` and copies the universal APK to
+`MyMihon.apk` in the repo root (gitignored), after checking it's signed with the user's
+release key (certificate SHA-256 `a1095508…`, the key of the published releases). On the
+first run it finds that key, asks for its password and writes `keystore.properties`
+(gitignored). Never hand over a debug APK (`app.my.mihon.dev` installs as a separate
+empty app) or one signed with `~/.android/debug.keystore`, which can't update the
+installed app ("package conflicts with an existing package").
 
 ## Fork-specific code
 
