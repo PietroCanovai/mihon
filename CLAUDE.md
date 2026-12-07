@@ -42,23 +42,35 @@ app.
 
 ## Fork-specific code
 
-Everything the fork adds lives in `app/src/main/java/eu/kanade/tachiyomi/ui/library/upcoming/`:
+Most of what the fork adds lives in `app/src/main/java/eu/kanade/tachiyomi/ui/library/upcoming/`:
 
 | File | Role |
 | --- | --- |
 | `LibraryUpcomingPager.kt` | Tab row + pager that puts the Upcoming page beside upstream's library |
-| `UpcomingReleasesPage.kt` | The UI: day-grouped list on phones, cover grid with writer and artist from 720dp wide; details open in an `AdaptiveSheet` on tap; cover viewer |
+| `UpcomingReleasesPage.kt` | The UI: day-grouped list on phones, cover grid with writer and artist from 720dp wide; details open in `ReleaseSheet` on tap |
+| `EntryReleases.kt` | Rows above an entry's chapters for its releases the source doesn't have yet (coming, expected, or out elsewhere), opening `ReleaseSheet` |
 | `UpcomingReleasesViewModel.kt` | Shows the on-disk snapshot at once, refreshes when it's older than 6h or on pull, hides entries no longer in the library |
-| `UpcomingRepository.kt` | Runs the sources (comics first, then solicits and MangaDex in parallel), streams partial results, writes `files/upcoming_releases.json` |
+| `UpcomingRepository.kt` | Runs the sources (comics first, then solicits and MangaDex in parallel, then estimates), streams partial results, writes `files/upcoming_releases.json`; `releasesOf(mangaId)` feeds the entry page |
+| `NextChapter.kt` | Estimates the next chapter of entries with nothing announced from upstream's release schedule (`fetchInterval`, `nextUpdate`), rolled forward past days updates skipped; marked `isEstimate` |
 | `ShippingList.kt` | Chuck's Comic List RSS (ncrl.blogspot.com): HTML posts (`<h4>` publisher + `<br>` lines) and CSV posts, main covers only |
 | `Solicits.kt` | Bleeding Cool "full solicits" articles via the WordPress REST API: credits, synopsis, details and covers per issue, each cover credit and image marked main or variant |
-| `MangaDexSource.kt` | Recent/scheduled English chapters; IDs from the MangaDex extension's URLs or a title search cached in SharedPreferences |
+| `MangaDexSource.kt` | Recent/scheduled English chapters and every cover of an entry; IDs from the MangaDex extension's URLs or a title search cached in SharedPreferences |
 | `Titles.kt` | Title normalization and similarity shared by all matching |
 | `UpcomingModels.kt` | `Release`, `ReleaseKind`, `SolicitInfo`, `CoverCredit`, `SolicitCover` (all `@Serializable` for the snapshot; changing them discards the old snapshot once) |
 
 Parsers are pure objects (`ShippingListParser`, `SolicitParser`) with unit tests in
 `app/src/test/java/eu/kanade/tachiyomi/ui/library/upcoming/` built from real feed
 snippets. When a site changes its markup, add the new shape to those tests first.
+
+The cover gallery, opened by tapping an entry's cover, lives in
+`app/src/main/java/eu/kanade/tachiyomi/ui/manga/covers/`: `CoverGallery.kt` (screen and
+view model; "Set as cover" goes through upstream's `editCover`), `CoverViewer.kt` (full
+screen pager, also used by the Upcoming details), `CoverGroups.kt` (main cover and
+variants per volume or issue) and `ComicCovers.kt` (solicits of the latest 24 issues,
+cached in `files/cover_gallery_solicits_v<N>.json`; raise `CACHE_VERSION` when
+`SolicitParser` learns to read more). Manga covers come from MangaDex, comic covers
+from Bleeding Cool; only images whose file name holds the series name count, which
+keeps catalog pages out.
 
 Networking goes through upstream's `NetworkHelper` client (cache, DoH, Cloudflare);
 the sources are Metro `@SingleIn(AppScope::class)` classes so their caches outlive the
@@ -71,15 +83,31 @@ page. Things learned about the sites, all checked against live data in December 
   month and matches slugs locally. Cover images sit before *or* after an issue's
   heading depending on the publisher, so covers are picked by file name
   (`Batgirl-26-Main-…`); only catalog-page articles fall back to position.
+- Older DC articles (2025) put each issue in one `<p>`: a first line `BATGIRL #17`
+  followed by `Writer:`/`Writer(s):` labels, or a bold title followed by `Written by` /
+  `Art and cover by` bylines. Their covers are numbered uploads (`21.jpg`) or DC Connect
+  catalog pages (`dc_connect_63-22.jpg`). Slugs containing `litg` are the daily Lying
+  In The Gutters roundup and are skipped. Some months (Jan, Feb, May 2025) still parse
+  to nothing.
 - MangaDex sends browser user agents to a bot check, and `latestUploadedChapter`
   ignores official/external chapters, so it can't be used to batch the lookups.
+  `uploads.mangadex.org` does the same, so cover images are requested with
+  `MangaDexSource.USER_AGENT`.
+- Tried and dropped for manga chapter dates or covers: MANGA Plus and League of Comic
+  Geeks answer 403, GCD's API works but its images are 403, and VIZ's calendar lists
+  volumes only.
 
-`LibraryTab.kt` is the only upstream source file the fork modifies: the Scaffold's
-content is wrapped in `LibraryUpcomingPager(scaffoldPadding, userScrollEnabled) {
-contentPadding -> … }` with upstream's body unchanged apart from indentation (7 lines
-of diff ignoring whitespace).
+Upstream source files the fork modifies for these features:
 
-**Keep this file thin.** Every line added to `LibraryTab.kt` is a line that conflicts
+- `LibraryTab.kt`: the Scaffold's content is wrapped in
+  `LibraryUpcomingPager(scaffoldPadding, userScrollEnabled) { contentPadding -> … }` with
+  upstream's body unchanged apart from indentation (7 lines of diff ignoring whitespace).
+- `eu/kanade/presentation/manga/MangaScreen.kt`: `upcomingChapterItems(manga)` as the
+  first line of `sharedChapterItems` (2 lines).
+- `eu/kanade/tachiyomi/ui/manga/MangaScreen.kt`: `onCoverClicked` opens `CoverGallery`,
+  which opens upstream's cover dialog from its current cover (about 10 lines).
+
+**Keep these thin.** Every line added to them is a line that conflicts
 on the next upstream merge. If upstream grows a matching capability, prefer deleting
 fork code over keeping a parallel copy.
 
@@ -136,8 +164,10 @@ git branch backup/pre-upstream-update-<ver>    # cheap insurance
 git merge upstream/main
 ```
 
-Expect conflicts in `LibraryTab.kt`, `gradle/libs.versions.toml` (the AGP pin) and
-`CLAUDE.md` (upstream's is just `@AGENTS.md`; keep the fork's). For `LibraryTab.kt`
+Expect conflicts in `LibraryTab.kt`, the two `MangaScreen.kt` files,
+`gradle/libs.versions.toml` (the AGP pin) and `CLAUDE.md` (upstream's is just
+`@AGENTS.md`; keep the fork's). The `MangaScreen.kt` hooks are small enough to re-add
+by hand on upstream's version. For `LibraryTab.kt`
 **take upstream's version wholesale**, then re-wrap the Scaffold content in
 `LibraryUpcomingPager`, rather than trying to reconcile hunks:
 
