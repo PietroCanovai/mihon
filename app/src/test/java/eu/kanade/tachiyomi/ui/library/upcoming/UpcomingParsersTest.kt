@@ -292,6 +292,134 @@ class UpcomingParsersTest {
     }
 
     @Test
+    fun `reads older articles that put each issue in one paragraph after its covers`() {
+        val upload = "https://bleedingcool.com/wp-content/uploads/2025/12"
+        fun gallery(vararg files: String) = files.joinToString("", "<div class=\"gallery\">", "</div>") {
+            "<dl class=\"gallery-item\"><dt><a href=\"https://mlpnk72yciwc.i.optimole.com/cqhiHLc.IIZS~2ef73/" +
+                "w:auto/h:auto/q:75/$upload/$it\"><img src=\"data:image/svg+xml,%3Csvg\"></a></dt></dl>"
+        }
+        val html = """
+            ${gallery(
+            "imgi_386_Batgirl-17-main-scaled-1.jpeg",
+            "imgi_395_Batgirl-17-womens-history-month.jpeg",
+            "imgi_404_Batgirl-17-Kyuyong-scaled-1.jpeg",
+        )}
+            <p>BATGIRL #17<br>
+            Writer(s): TATE BROMBAL<br>
+            Artist(s): TAKESHI MIYAZAWA<br>
+            Cover Artist(s): DAVID TALASKI<br>
+            Variant Covers:<br>
+            Variant cover by KYUYONG EOM<br>
+            Corner Box variant by JORGE JIMENEZ<br>
+            Women's History Month variant cover by LEIRIX<br>
+            Symbol variant cover<br>
+            ${'$'}3.99 US | 32 pages | Variant ${'$'}4.99 US (card stock)<br>
+            On Sale: 3/4/26<br>
+            Spinning directly out of the events of DC K.O., Batgirl is back in Gotham City.</p>
+            ${gallery("imgi_410_Catwoman-85-main.jpeg")}
+            <p>CATWOMAN #85<br>
+            Writer(s): TORUNN GRONBEKK<br>
+            Artist(s): DAVIDE GIANFELICE<br>
+            Cover Artist(s): SEBA FIUMARA<br>
+            Variant covers by FRANK CHO, MAHMUD ASRAR, and W. SCOTT FORBES<br>
+            On Sale: 3/18/26<br>
+            Selina Kyle's blood-soaked international tour has come to an end!</p>
+        """.trimIndent()
+
+        val solicits = SolicitParser.parse(html, articleUrl = null)
+
+        val batgirl = solicits.getValue(SolicitParser.issueKey("Batgirl", "17"))
+        batgirl.writer shouldBe "Tate Brombal"
+        batgirl.artist shouldBe "Takeshi Miyazawa"
+        batgirl.coverCredits.shouldContainExactly(
+            CoverCredit("David Talaski", isMain = true),
+            CoverCredit("Kyuyong Eom", isMain = false),
+            CoverCredit("Jorge Jimenez", isMain = false, note = "Corner Box"),
+            CoverCredit("Leirix", isMain = false, note = "Women's History Month"),
+        )
+        batgirl.details shouldBe "\$3.99 US | 32 pages | Variant \$4.99 US (card stock) • On Sale: 3/4/26"
+        batgirl.synopsis shouldBe "Spinning directly out of the events of DC K.O., Batgirl is back in Gotham City."
+        batgirl.covers.map { "${it.url.substringAfterLast('/')}|${it.isMain}|${it.artist}" }.shouldContainExactly(
+            "imgi_386_Batgirl-17-main-scaled-1.jpeg|true|David Talaski",
+            "imgi_395_Batgirl-17-womens-history-month.jpeg|false|Leirix",
+            "imgi_404_Batgirl-17-Kyuyong-scaled-1.jpeg|false|Kyuyong Eom",
+        )
+
+        val catwoman = solicits.getValue(SolicitParser.issueKey("Catwoman", "85"))
+        catwoman.coverCredits.map { it.artist }.shouldContainExactly(
+            "Seba Fiumara",
+            "Frank Cho",
+            "Mahmud Asrar",
+            "W. Scott Forbes",
+        )
+        catwoman.covers.single().isMain shouldBe true
+    }
+
+    @Test
+    fun `reads bylines after a bold title in the same paragraph`() {
+        val html = """
+            <p><b>Batgirl #12</b><br>
+            Written by TATE BROMBAL<br>
+            Art by TAKESHI MIYAZAWA<br>
+            Cover by DAVID TALASKI<br>
+            Variant cover by RIAN GONZALES<br>
+            ${'$'}3.99 US | 32 pages | Variant ${'$'}4.99 US (card stock)<br>
+            An unexpected call from the Bat-Family brings Cass up to speed.</p>
+            <p><b>Batman and Robin: Year One #12</b><br>
+            Written by MARK WAID and CHRIS SAMNEE<br>
+            Art and cover by CHRIS SAMNEE<br>
+            Variant covers by JAMAL CAMPBELL, RYAN SOOK, JOE QUINONES</p>
+        """.trimIndent()
+
+        val solicits = SolicitParser.parse(html, articleUrl = null)
+
+        val batgirl = solicits.getValue(SolicitParser.issueKey("Batgirl", "12"))
+        batgirl.writer shouldBe "Tate Brombal"
+        batgirl.artist shouldBe "Takeshi Miyazawa"
+        batgirl.coverCredits.shouldContainExactly(
+            CoverCredit("David Talaski", isMain = true),
+            CoverCredit("Rian Gonzales", isMain = false),
+        )
+        batgirl.synopsis shouldBe "An unexpected call from the Bat-Family brings Cass up to speed."
+        val batman = solicits.getValue(SolicitParser.issueKey("Batman and Robin: Year One", "12"))
+        batman.writer shouldBe "Mark Waid and Chris Samnee"
+        batman.artist shouldBe "Chris Samnee"
+        batman.coverCredits.map { it.artist }.shouldContainExactly(
+            "Chris Samnee",
+            "Jamal Campbell",
+            "Ryan Sook",
+            "Joe Quinones",
+        )
+    }
+
+    @Test
+    fun `credit labels can drop the plural and catalog pages are no covers where others are named`() {
+        val upload = "https://bleedingcool.com/wp-content/uploads/2025/10"
+        val html = """
+            <p>BATGIRL #15<br>
+            Writer: TATE BROMBAL<br>
+            Cover Artist: REIKO MURAKAMI<br>
+            On Sale: 1/7/26<br>
+            Batgirl's journey toward vengeance reaches its peak.</p>
+            <p><a href="$upload/21.jpg"><img src="$upload/21.jpg"></a></p>
+            <p><a href="$upload/dc_connect_63-22.jpg"><img src="$upload/dc_connect_63-22.jpg"></a></p>
+            <p><a href="$upload/Catwoman-82-main.jpg"><img src="$upload/Catwoman-82-main.jpg"></a></p>
+            <p>CATWOMAN #82<br>
+            Writer: TORUNN GRONBEKK<br>
+            On Sale: 1/21/26</p>
+        """.trimIndent()
+
+        val solicits = SolicitParser.parse(html, articleUrl = null)
+
+        val batgirl = solicits.getValue(SolicitParser.issueKey("Batgirl", "15"))
+        batgirl.writer shouldBe "Tate Brombal"
+        batgirl.coverCredits.shouldContainExactly(CoverCredit("Reiko Murakami", isMain = true))
+        batgirl.covers shouldBe emptyList()
+        val catwoman = solicits.getValue(SolicitParser.issueKey("Catwoman", "82"))
+        catwoman.covers.map { it.url.substringAfterLast('/') }.shouldContainExactly("Catwoman-82-main.jpg")
+    }
+
+    @Test
     fun `solicit headings match shipping list spellings`() {
         val solicits = SolicitParser.parse("<h2>Star Wars|Marvel: Hope Assembles #2 (of 6)</h2><p>Text</p>", null)
         solicits shouldContainKey SolicitParser.issueKey("Star Wars Marvel Hope Assembles", "02")

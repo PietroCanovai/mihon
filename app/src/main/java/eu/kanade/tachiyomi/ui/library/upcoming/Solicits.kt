@@ -72,7 +72,8 @@ class SolicitSource(
         val candidates = cached(listings, month, lockKey = "listing|$month") { listSolicitPosts(month) }
             .filter { post ->
                 val words = post.slug.split('-')
-                monthSlug in post.slug && words.any { it.startsWith(token) }
+                // The daily "Lying In The Gutters" roundup names the month's most-read solicits.
+                monthSlug in post.slug && words.any { it.startsWith(token) } && "litg" !in words
             }
             .sortedByDescending { "full" in it.slug.split('-') }
 
@@ -175,7 +176,22 @@ internal object SolicitParser {
     private val coverList = Regex("""^Covers?\s*:\s*(.+)$""", RegexOption.IGNORE_CASE)
     private val mainCover = Regex("""^(?:Main\s+)?Cover(?:\s+A)?\s+by\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val letteredCover = Regex("""^Cover\s+[B-Z]{1,2}\s+by\s+(.+)$""", RegexOption.IGNORE_CASE)
-    private val variantCover = Regex("""^(.*?)\s*Variant\s+Covers?\s+by\s+(.+)$""", RegexOption.IGNORE_CASE)
+    private val variantCover =
+        Regex("""^(.*?)\s*Variant(?:\s+Covers?)?\s+by\s+(.+)$""", RegexOption.IGNORE_CASE)
+
+    /** `Writer(s): NAME`, `Cover Artist: NAME`: how older DC articles credit an issue. */
+    private val labeledCredit =
+        Regex("""^(Writer|Artist|Cover Artist)(?:\(s\))?\s*:\s*(.+)$""", RegexOption.IGNORE_CASE)
+
+    /** `Written by NAME`, `Art and cover by NAME`: bylines of other DC articles. */
+    private val bylineCredit = Regex(
+        """^((?:Written|Story|Script|Art|Pencils|Cover)(?:\s+and\s+(?:art|cover|pencils))*)\s+by\s+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** `Symbol variant cover`: a variant without an artist to credit. */
+    private val unnamedVariant = Regex("""^.{0,60}\bvariant(?:\s+covers?)?$""", RegexOption.IGNORE_CASE)
+    private val onSaleLine = Regex("""^On Sale\b""", RegexOption.IGNORE_CASE)
     private val notedCover = Regex("""^(.+?)\s+by\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val coverKind =
         Regex("""cover|variant|foil|virgin|incentive|glow|sketch|blank|\d+:\d+""", RegexOption.IGNORE_CASE)
@@ -202,6 +218,19 @@ internal object SolicitParser {
         var imagesSinceHeading = mutableListOf<String>()
 
         for (element in body.children()) {
+            val paragraphLines = textLines(element)
+            val paragraphHeading = paragraphLines.firstOrNull()
+                ?.takeIf { paragraphLines.any { labeledCredit.containsMatchIn(it) || bylineCredit.matches(it) } }
+                ?.let(::issueHeading)
+            if (paragraphHeading != null) {
+                // Older articles open each issue's paragraph with its title.
+                current?.imagesAfter?.addAll(imagesSinceHeading)
+                val (series, number) = paragraphHeading
+                current = IssueBlock(series, number, imagesBefore = imagesSinceHeading).also(blocks::add)
+                current.lines.addAll(paragraphLines.drop(1))
+                imagesSinceHeading = imageUrls(element).toMutableList()
+                continue
+            }
             if (isHeading(element)) {
                 current?.imagesAfter?.addAll(imagesSinceHeading)
                 // Headings of collections and other unnumbered books still end the previous issue.
@@ -211,7 +240,7 @@ internal object SolicitParser {
                 imagesSinceHeading = mutableListOf()
                 continue
             }
-            current?.lines?.addAll(textLines(element))
+            current?.lines?.addAll(paragraphLines)
             imagesSinceHeading.addAll(imageUrls(element))
         }
         current?.imagesAfter?.addAll(imagesSinceHeading)
@@ -279,6 +308,32 @@ internal object SolicitParser {
         val synopsis = mutableListOf<String>()
 
         for (line in lines) {
+            val labeled = labeledCredit.find(line)
+            if (labeled != null) {
+                val names = labeled.groupValues[2]
+                when (labeled.groupValues[1].lowercase()) {
+                    "writer" -> writer = writer ?: readableName(names)
+                    "artist" -> artist = artist ?: readableName(names)
+                    else -> coverCredits += artists(names, firstIsMain = true, note = null)
+                }
+                continue
+            }
+            val byline = bylineCredit.find(line)
+            if (byline != null) {
+                val roles = byline.groupValues[1].lowercase()
+                val names = byline.groupValues[2]
+                val isWriting = listOf("written", "story", "script").any { it in roles }
+                if (isWriting) writer = writer ?: readableName(names)
+                if ("art" in roles || "pencils" in roles) artist = artist ?: readableName(names)
+                if ("cover" in roles) coverCredits += artists(names, firstIsMain = true, note = null)
+                continue
+            }
+            if (line.startsWith("$") || onSaleLine.containsMatchIn(line)) {
+                details = listOfNotNull(details, line).joinToString(" • ")
+                continue
+            }
+            if (unnamedVariant.matches(line)) continue
+
             // Marvel and DC list variants after the main credits: `(C) Name | Cover B by …`
             val segments = line.split(" | ")
             val credits = credit.findAll(segments.first()).toList()
@@ -346,7 +401,7 @@ internal object SolicitParser {
             val match = labeledArtist.find(item)
             val name = match?.groupValues?.get(1) ?: item
             val label = match?.groupValues?.get(2)?.trim()?.removeSuffix("Variant")?.trim()?.ifEmpty { null }
-            name.trim().removePrefix("and ").trim() to label
+            readableName(name.trim().removePrefix("and ").trim()) to label
         }
         val hasMainLabel = labeled.any { (_, label) -> label.equals("Main", ignoreCase = true) }
         return labeled.mapIndexedNotNull { index, (name, label) ->
@@ -357,6 +412,16 @@ internal object SolicitParser {
             val isMain = if (hasMainLabel) label.equals("Main", ignoreCase = true) else firstIsMain && index == 0
             val notes = listOfNotNull(note, label.takeUnless { it.equals("Main", ignoreCase = true) })
             CoverCredit(name, isMain, notes.joinToString(", ").ifEmpty { null })
+        }
+    }
+
+    /** `W. SCOTT FORBES` → `W. Scott Forbes`; mixed case names and placeholders like `TBA` are kept. */
+    private fun readableName(name: String): String {
+        val words = name.split(' ')
+        val nameWords = words.filter { word -> word.any(Char::isLetter) && word != "and" }
+        if (nameWords.any { it != it.uppercase() } || name.length <= 3) return name
+        return words.joinToString(" ") { word ->
+            if (word == "and") word else word.lowercase().replaceFirstChar { it.titlecase() }
         }
     }
 
@@ -395,7 +460,11 @@ internal object SolicitParser {
         val mainCredit = credits.firstOrNull { it.isMain }
         val guesses = urls.map { url ->
             val tokens = url.substringAfterLast('/').substringBeforeLast('.').lowercase().split(nonAlphanumeric)
-            val namedCredit = credits.firstOrNull { credit -> surnames(credit.artist).any { isNamed(it, tokens) } }
+            val namedCredit = credits.firstOrNull { credit ->
+                surnames(credit.artist).any { isNamed(it, tokens) } ||
+                    givenNames(credit.artist).any { it in tokens } ||
+                    isNoteNamed(credit.note, tokens)
+            }
             val letter = coverLetter(tokens)
             val isMain = when {
                 tokens.any(::isVariantToken) || (letter != null && letter != 'a') -> false
@@ -410,7 +479,11 @@ internal object SolicitParser {
             .takeIf { it >= 0 }
             ?: guesses.indexOfFirst { it.isMain == null }
         return guesses
-            .mapIndexed { index, guess -> SolicitCover(guess.url, isMain = index == main, artist = guess.artist) }
+            .mapIndexed { index, guess ->
+                val isMain = index == main
+                val artist = guess.artist ?: mainCredit?.artist?.takeIf { isMain }
+                SolicitCover(guess.url, isMain = isMain, artist = artist)
+            }
             .sortedByDescending { it.isMain }
     }
 
@@ -438,6 +511,19 @@ internal object SolicitParser {
     /** Short names must be a whole word of the file name, so that `Boo` doesn't match `BOOM`. */
     private fun isNamed(surname: String, tokens: List<String>): Boolean {
         return tokens.any { token -> token == surname || (surname.length >= 5 && surname in token) }
+    }
+
+    /** `Women's History Month` names `Batgirl-17-womens-history-month`: some files name the variant, not its artist. */
+    private fun isNoteNamed(note: String?, tokens: List<String>): Boolean {
+        val words = note?.let(Titles::normalize)?.split(' ')?.filter { it.length >= 4 && it.all(Char::isLetter) }
+        return !words.isNullOrEmpty() && words.all { it in tokens }
+    }
+
+    /** `Kyuyong Eom` → `kyuyong`: names some files use instead, matched only as a whole word. */
+    private fun givenNames(artist: String): List<String> {
+        return artist.split('&', ',')
+            .flatMap { name -> Titles.normalize(name).split(' ').dropLast(1) }
+            .filter { it.length >= 5 }
     }
 
     /** `Terry Dodson & Rachel Dodson` → `dodson`: the words a cover's file name tends to use. */
