@@ -37,6 +37,7 @@ import eu.kanade.tachiyomi.source.isLocalOrStub
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSearchEvent
 import eu.kanade.tachiyomi.ui.home.TabEvent
+import eu.kanade.tachiyomi.ui.manga.covers.CoverGallery
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import eu.kanade.tachiyomi.util.system.launchOrToast
@@ -103,6 +104,7 @@ fun MangaScreen(
         }
     }
 
+    var showCoverGallery by remember { mutableStateOf(false) }
     MangaScreen(
         state = successState,
         snackbarHostState = viewModel.snackbarHostState,
@@ -154,7 +156,7 @@ fun MangaScreen(
         onRefresh = viewModel::fetchAllFromSource,
         onContinueReading = { continueReading(context, viewModel.getNextUnreadChapter()) },
         onSearch = { query, global -> performSearch(navigator, resultEventBus, query, global) },
-        onCoverClicked = viewModel::showCoverDialog,
+        onCoverClicked = { showCoverGallery = true },
         onShareClicked = { shareManga(context, viewModel.manga, viewModel.source) }.takeIf { isHttpSource },
         onDownloadActionClicked = viewModel::runDownloadAction.takeIf { !successState.source.isLocalOrStub() },
         onEditCategoryClicked = viewModel::showChangeCategoryDialog.takeIf { successState.manga.favorite },
@@ -281,6 +283,14 @@ fun MangaScreen(
                     .takeIf { viewModel.isUpdateIntervalEnabled },
             )
         }
+    }
+
+    if (showCoverGallery) {
+        CoverGallery(
+            manga = successState.manga,
+            onOpenCurrentCover = viewModel::showCoverDialog,
+            onDismissRequest = { showCoverGallery = false },
+        )
     }
 
     if (showScanlatorsDialog) {

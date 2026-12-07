@@ -51,7 +51,7 @@ class MangaDexSource(
     private val client = networkHelper.client.newBuilder()
         .rateLimit(permits = 4, period = 1.seconds)
         .build()
-    private val headers = headersOf("User-Agent", "MyMihon-Upcoming/1.0")
+    private val headers = headersOf("User-Agent", USER_AGENT)
     private val ids = context.getSharedPreferences("upcoming_mangadex_ids", Context.MODE_PRIVATE)
 
     /** Whether [manga] can have chapters on MangaDex worth asking for. */
@@ -68,6 +68,62 @@ class MangaDexSource(
             manga.title.contains(issueNumber) ||
             manga.title == manga.title.uppercase()
     }
+
+    /** Every cover MangaDex has for [manga], in all languages, or null when it isn't on MangaDex. */
+    suspend fun coversOf(manga: Manga): Covers? {
+        val mangaDexId = resolveId(manga) ?: return null
+
+        val detailsUrl = "$API_URL/manga/$mangaDexId".toHttpUrl().newBuilder()
+            .addQueryParameter("includes[]", "artist")
+            .build()
+        val details = with(json) {
+            client.newCall(GET(detailsUrl, headers)).awaitSuccess().parseAs<Entity<MangaDexManga>>()
+        }.data
+
+        val files = mutableListOf<CoverFile>()
+        for (page in 0..<MAX_COVER_PAGES) {
+            val url = "$API_URL/cover".toHttpUrl().newBuilder()
+                .addQueryParameter("manga[]", mangaDexId)
+                .addQueryParameter("order[volume]", "asc")
+                .addQueryParameter("limit", "$COVER_PAGE_SIZE")
+                .addQueryParameter("offset", "${page * COVER_PAGE_SIZE}")
+                .build()
+            val result = with(json) {
+                client.newCall(GET(url, headers)).awaitSuccess().parseAs<Page<CoverArt>>()
+            }
+            files += result.data.map { cover ->
+                CoverFile(
+                    volume = cover.attributes.volume?.takeIf { it.isNotBlank() },
+                    fileName = cover.attributes.fileName,
+                    locale = cover.attributes.locale,
+                    description = cover.attributes.description?.takeIf { it.isNotBlank() },
+                )
+            }
+            if (files.size >= result.total) break
+        }
+
+        return Covers(
+            mangaDexId = mangaDexId,
+            originalLanguage = details.attributes.originalLanguage,
+            artists = details.relationships.filter { it.type == "artist" }.mapNotNull { it.attributes?.name },
+            files = files,
+        )
+    }
+
+    /** @property artists the entry's credited artists, who MangaDex doesn't name per cover */
+    data class Covers(
+        val mangaDexId: String,
+        val originalLanguage: String?,
+        val artists: List<String>,
+        val files: List<CoverFile>,
+    )
+
+    data class CoverFile(
+        val volume: String?,
+        val fileName: String,
+        val locale: String?,
+        val description: String?,
+    )
 
     suspend fun releasesFor(manga: Manga, since: LocalDate): List<Release> {
         val mangaDexId = resolveId(manga) ?: return emptyList()
@@ -166,15 +222,40 @@ class MangaDexSource(
     }
 
     @Serializable
-    private data class Page<T>(val data: List<T> = emptyList())
+    private data class Page<T>(val data: List<T> = emptyList(), val total: Int = 0)
 
     @Serializable
-    private data class MangaDexManga(val id: String, val attributes: MangaAttributes)
+    private data class Entity<T>(val data: T)
+
+    @Serializable
+    private data class MangaDexManga(
+        val id: String,
+        val attributes: MangaAttributes,
+        val relationships: List<Relationship> = emptyList(),
+    )
 
     @Serializable
     private data class MangaAttributes(
         val title: Map<String, String> = emptyMap(),
         val altTitles: List<Map<String, String>> = emptyList(),
+        val originalLanguage: String? = null,
+    )
+
+    @Serializable
+    private data class Relationship(val type: String, val attributes: RelationshipAttributes? = null)
+
+    @Serializable
+    private data class RelationshipAttributes(val name: String? = null)
+
+    @Serializable
+    private data class CoverArt(val attributes: CoverAttributes)
+
+    @Serializable
+    private data class CoverAttributes(
+        val volume: String? = null,
+        val fileName: String,
+        val locale: String? = null,
+        val description: String? = null,
     )
 
     @Serializable
@@ -189,11 +270,16 @@ class MangaDexSource(
         val publishAt: String,
     )
 
-    private companion object {
-        const val API_URL = "https://api.mangadex.org"
-        const val LANGUAGE = "en"
-        const val MIN_SIMILARITY = 0.85
-        val RETRY_MISS_AFTER = 30.days
+    companion object {
+        /** Sent with every request to MangaDex, its cover images included. */
+        const val USER_AGENT = "MyMihon-Upcoming/1.0"
+
+        private const val API_URL = "https://api.mangadex.org"
+        private const val LANGUAGE = "en"
+        private const val MIN_SIMILARITY = 0.85
+        private const val COVER_PAGE_SIZE = 100
+        private const val MAX_COVER_PAGES = 5
+        private val RETRY_MISS_AFTER = 30.days
         val issueNumber = Regex("""#\d""")
         val uuid = Regex("""[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}""")
 
