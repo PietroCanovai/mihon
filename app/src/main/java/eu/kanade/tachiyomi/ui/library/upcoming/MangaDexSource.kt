@@ -55,7 +55,7 @@ class MangaDexSource(
     private val ids = context.getSharedPreferences("upcoming_mangadex_ids", Context.MODE_PRIVATE)
 
     /** Whether [manga] can have chapters on MangaDex worth asking for. */
-    fun isCandidate(manga: Manga): Boolean {
+    suspend fun isCandidate(manga: Manga): Boolean {
         return !manga.isLocal() &&
             manga.status != SManga.COMPLETED.toLong() &&
             manga.status != SManga.CANCELLED.toLong() &&
@@ -63,10 +63,18 @@ class MangaDexSource(
             !looksLikeWesternComic(manga)
     }
 
-    fun looksLikeWesternComic(manga: Manga): Boolean {
-        return manga.source in COMIC_SOURCE_IDS ||
+    suspend fun looksLikeWesternComic(manga: Manga): Boolean {
+        return isComicSource(manga.source) ||
             manga.title.contains(issueNumber) ||
             manga.title == manga.title.uppercase()
+    }
+
+    /**
+     * Komga serves this library's comics, which MangaDex can't have. The extension names its
+     * instances `Komga`, `Komga (2)`… and gives each its own ID, so they're told by name.
+     */
+    private suspend fun isComicSource(sourceId: Long): Boolean {
+        return sourceManager.getOrStub(sourceId).name.startsWith(KOMGA)
     }
 
     /** Every cover MangaDex has for [manga], in all languages, or null when it isn't on MangaDex. */
@@ -283,7 +291,6 @@ class MangaDexSource(
         val issueNumber = Regex("""#\d""")
         val uuid = Regex("""[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}""")
 
-        /** A comics source in this library whose entries MangaDex can't have. */
-        val COMIC_SOURCE_IDS = setOf(4508733312114627536L)
+        private const val KOMGA = "Komga"
     }
 }
