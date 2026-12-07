@@ -55,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -63,6 +62,8 @@ import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.presentation.components.AdaptiveSheet
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.manga.components.MangaCover
+import eu.kanade.tachiyomi.ui.manga.covers.CoverViewer
+import eu.kanade.tachiyomi.ui.manga.covers.ViewerImage
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
@@ -98,17 +99,9 @@ fun UpcomingReleasesPage(contentPadding: PaddingValues) {
     val viewModel = metroViewModel<UpcomingReleasesViewModel>()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val navigator = LocalNavigator.current
-    val uriHandler = LocalUriHandler.current
 
     val today = remember { Clock.System.todayIn(TimeZone.currentSystemDefault()) }
     val sections = remember(state.releases, today) { ReleaseSections.of(state.releases, today) }
-    var coverViewer by remember { mutableStateOf<CoverViewerState?>(null) }
-
-    val actions = ReleaseActions(
-        onOpenEntry = { navigator.push(MangaRoute(it.mangaId)) },
-        onOpenLink = uriHandler::openUri,
-        onOpenCovers = { covers, index -> coverViewer = CoverViewerState(covers, index) },
-    )
 
     PullRefresh(
         refreshing = state.isRefreshing,
@@ -144,24 +137,52 @@ fun UpcomingReleasesPage(contentPadding: PaddingValues) {
     }
 
     state.selected?.let { release ->
-        AdaptiveSheet(onDismissRequest = { viewModel.select(null) }) {
-            ReleaseDetails(
-                release = release,
-                actions = actions,
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = MaterialTheme.padding.medium),
-            )
-        }
+        ReleaseSheet(
+            release = release,
+            onOpenEntry = { navigator.push(MangaRoute(release.mangaId)) },
+            onDismissRequest = { viewModel.select(null) },
+        )
+    }
+}
+
+/** The details of [release] in a sheet, with its covers opening full screen. */
+@Composable
+internal fun ReleaseSheet(
+    release: Release,
+    onOpenEntry: (() -> Unit)?,
+    onDismissRequest: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    var coverViewer by remember { mutableStateOf<CoverViewerState?>(null) }
+    val actions = ReleaseActions(
+        onOpenEntry = onOpenEntry,
+        onOpenLink = uriHandler::openUri,
+        onOpenCovers = { covers, index -> coverViewer = CoverViewerState(covers, index) },
+    )
+
+    AdaptiveSheet(onDismissRequest = onDismissRequest) {
+        ReleaseDetails(
+            release = release,
+            actions = actions,
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = MaterialTheme.padding.medium),
+        )
     }
 
     coverViewer?.let { viewer ->
-        CoverViewer(state = viewer, onDismissRequest = { coverViewer = null })
+        CoverViewer(
+            images = viewer.covers.map {
+                ViewerImage(it.url, listOfNotNull(coverKind(it), it.artist).joinToString(" · "))
+            },
+            initialIndex = viewer.initialIndex,
+            onDismissRequest = { coverViewer = null },
+        )
     }
 }
 
 private class ReleaseActions(
-    val onOpenEntry: (Release) -> Unit,
+    val onOpenEntry: (() -> Unit)?,
     val onOpenLink: (String) -> Unit,
     val onOpenCovers: (covers: List<SolicitCover>, index: Int) -> Unit,
 )
@@ -356,7 +377,7 @@ private fun ReleaseRow(release: Release, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = listOfNotNull(numberLabel(release), release.title).joinToString(" · "),
+                text = listOfNotNull(numberLabel(release), release.title, estimateLabel(release)).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -391,7 +412,7 @@ private fun ReleaseCard(release: Release, onClick: () -> Unit) {
                 modifier = Modifier.padding(top = 6.dp),
             )
             Text(
-                text = numberLabel(release) ?: release.title.orEmpty(),
+                text = listOfNotNull(numberLabel(release) ?: release.title, estimateLabel(release)).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -454,11 +475,22 @@ private fun ReleaseDetails(
                     )
                 }
                 Text(
-                    text = "${fullDate(release.date)} · ${relativeDateText(release.date)}",
+                    text = listOfNotNull(
+                        estimateLabel(release),
+                        fullDate(release.date),
+                        relativeDateText(release.date),
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = MaterialTheme.padding.extraSmall),
                 )
+                if (release.isEstimate) {
+                    Text(
+                        text = "Not announced: due on the day new chapters have been coming out on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 release.publisher?.let {
                     Text(
                         text = it,
@@ -473,9 +505,11 @@ private fun ReleaseDetails(
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
             modifier = Modifier.padding(vertical = MaterialTheme.padding.medium),
         ) {
-            FilledTonalButton(onClick = { actions.onOpenEntry(release) }) {
-                Icon(MaterialSymbols.Rounded.CollectionsBookmark, contentDescription = null, Modifier.size(18.dp))
-                Text("Open entry", Modifier.padding(start = MaterialTheme.padding.small))
+            actions.onOpenEntry?.let { onOpenEntry ->
+                FilledTonalButton(onClick = onOpenEntry) {
+                    Icon(MaterialSymbols.Rounded.CollectionsBookmark, contentDescription = null, Modifier.size(18.dp))
+                    Text("Open entry", Modifier.padding(start = MaterialTheme.padding.small))
+                }
             }
             release.link?.let { link ->
                 OutlinedButton(onClick = { actions.onOpenLink(link) }) {
@@ -609,58 +643,13 @@ private fun ReleaseCover(
     )
 }
 
-@Composable
-private fun CoverViewer(state: CoverViewerState, onDismissRequest: () -> Unit) {
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        val pagerState = rememberPagerState(initialPage = state.initialIndex) { state.covers.size }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f)),
-        ) {
-            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                AsyncImage(
-                    model = state.covers[page].url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(MaterialTheme.padding.large),
-                )
-            }
-            IconButton(
-                onClick = onDismissRequest,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(MaterialTheme.padding.medium),
-            ) {
-                Icon(MaterialSymbols.Rounded.Close, contentDescription = null, tint = Color.White)
-            }
-            val cover = state.covers[pagerState.currentPage]
-            val position = "${pagerState.currentPage + 1} / ${state.covers.size}".takeIf { state.covers.size > 1 }
-            val caption = listOfNotNull(coverKind(cover), cover.artist, position).joinToString(" · ")
-            Text(
-                text = caption,
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(MaterialTheme.padding.large)
-                    .border(1.dp, Color.White.copy(alpha = 0.4f), MaterialTheme.shapes.small)
-                    .padding(horizontal = MaterialTheme.padding.small, vertical = 4.dp),
-            )
-        }
-    }
-}
-
 private fun coverKind(cover: SolicitCover): String = if (cover.isMain) "Main cover" else "Variant"
 
 private val CoverCredit.description: String get() = if (note != null) "$artist ($note)" else artist
 
-private fun numberLabel(release: Release): String? {
+private fun estimateLabel(release: Release): String? = "Expected".takeIf { release.isEstimate }
+
+internal fun numberLabel(release: Release): String? {
     val number = release.number ?: return null
     return when (release.kind) {
         ReleaseKind.COMIC -> "#$number"
@@ -669,7 +658,7 @@ private fun numberLabel(release: Release): String? {
 }
 
 @Composable
-private fun fullDate(date: LocalDate): String {
+internal fun fullDate(date: LocalDate): String {
     val locale = LocalLocale.current.platformLocale
     val formatter = remember(locale) { DateTimeFormatter.ofPattern("EEEE, MMMM d", locale) }
     return formatter.format(date.toJavaLocalDate())

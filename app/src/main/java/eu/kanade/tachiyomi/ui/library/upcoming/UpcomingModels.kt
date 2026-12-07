@@ -40,6 +40,8 @@ data class Release(
     val description: String? = null,
     val link: String? = null,
     val solicit: SolicitInfo? = null,
+    /** Expected from how often the entry's chapters came out, rather than announced. */
+    val isEstimate: Boolean = false,
 ) {
     val key: String get() = "$mangaId|$kind|$number|$date"
 

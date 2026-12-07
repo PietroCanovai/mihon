@@ -57,12 +57,16 @@ class MangaDexSource(
     /** Whether [manga] can have chapters on MangaDex worth asking for. */
     fun isCandidate(manga: Manga): Boolean {
         return !manga.isLocal() &&
-            manga.source !in COMIC_SOURCE_IDS &&
             manga.status != SManga.COMPLETED.toLong() &&
             manga.status != SManga.CANCELLED.toLong() &&
-            // Western comic titles, which the shipping list covers instead
-            !manga.title.contains(issueNumber) &&
-            manga.title != manga.title.uppercase()
+            // The shipping list covers these instead.
+            !looksLikeWesternComic(manga)
+    }
+
+    fun looksLikeWesternComic(manga: Manga): Boolean {
+        return manga.source in COMIC_SOURCE_IDS ||
+            manga.title.contains(issueNumber) ||
+            manga.title == manga.title.uppercase()
     }
 
     suspend fun releasesFor(manga: Manga, since: LocalDate): List<Release> {

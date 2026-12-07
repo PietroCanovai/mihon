@@ -8,7 +8,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -22,6 +26,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.manga.model.Manga
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -41,9 +46,11 @@ class UpcomingRepository(
     private val shippingList: ShippingListSource,
     private val solicits: SolicitSource,
     private val mangaDex: MangaDexSource,
+    private val getChaptersByMangaId: GetChaptersByMangaId,
 ) {
 
     private val snapshotFile = File(context.filesDir, "upcoming_releases.json")
+    private val latestSnapshot = MutableStateFlow<Snapshot?>(null)
 
     @Serializable
     data class Snapshot(
@@ -64,9 +71,11 @@ class UpcomingRepository(
     )
 
     suspend fun readSnapshot(): Snapshot? = withContext(Dispatchers.IO) {
+        latestSnapshot.value?.let { return@withContext it }
         if (!snapshotFile.exists()) return@withContext null
         try {
             json.decodeFromString<Snapshot>(snapshotFile.readText())
+                .also { latestSnapshot.compareAndSet(null, it) }
         } catch (e: Exception) {
             // An older format or a torn write; the next refresh replaces it.
             logcat(LogPriority.WARN, e) { "Discarding unreadable upcoming snapshot" }
@@ -74,9 +83,19 @@ class UpcomingRepository(
         }
     }
 
+    /** The last known releases of one entry, updated whenever the Upcoming page refreshes. */
+    fun releasesOf(mangaId: Long): Flow<List<Release>> = flow {
+        readSnapshot()
+        val releases = latestSnapshot.map { snapshot ->
+            snapshot?.releases.orEmpty().filter { it.mangaId == mangaId }
+        }
+        emitAll(releases)
+    }
+
     /**
      * Emits growing results as sources answer: comic issues first, then their solicitations and
-     * MangaDex chapters in parallel. The last emission has [Progress.isFinished] set.
+     * MangaDex chapters in parallel, and last the expected next chapters of entries with nothing
+     * announced. The last emission has [Progress.isFinished] set.
      */
     fun refresh(library: List<Manga>): Flow<Progress> = channelFlow {
         val since = Clock.System.todayIn(TimeZone.currentSystemDefault()).minus(RECENT_DAYS, DateTimeUnit.DAY)
@@ -139,6 +158,8 @@ class UpcomingRepository(
         }
         if (mangaDexFailures.get() > 0) failedSources += "MangaDex (${mangaDexFailures.get()} entries)"
 
+        estimatedReleases(library, found.values.toList()).forEach { found[it.key] = it }
+
         val releases = found.values.sortedWith(releaseOrder)
         // Keep the previous snapshot when nothing could be read at all, e.g. offline.
         if (releases.isNotEmpty() || failedSources.isEmpty()) {
@@ -179,10 +200,51 @@ class UpcomingRepository(
             .also { logcat { "Matched ${it.size} of ${entries.size} shipping list issues to the library" } }
     }
 
+    /**
+     * The next chapter of every entry that releases on a schedule and has nothing announced, due on
+     * the day library updates expect it.
+     */
+    private suspend fun estimatedReleases(library: List<Manga>, announced: List<Release>): List<Release> {
+        val zone = TimeZone.currentSystemDefault()
+        val today = Clock.System.todayIn(zone)
+        val announcedByEntry = announced.groupBy { it.mangaId }
+        return library
+            .filter { manga ->
+                val hasUpcoming = announcedByEntry[manga.id].orEmpty().any { it.date >= today }
+                !hasUpcoming && NextChapter.expectedDay(manga, today, zone) != null
+            }
+            .mapNotNull { manga ->
+                val chapters = getChaptersByMangaId.await(manga.id, applyScanlatorFilter = true)
+                val estimate = NextChapter.estimate(manga, chapters, today, zone) ?: return@mapNotNull null
+                // MangaDex can already have the chapter the source is still missing.
+                val isAlreadyOut = announcedByEntry[manga.id].orEmpty().any { release ->
+                    val number = NextChapter.lastNumber(release)
+                    number != null && number >= estimate.number.toDouble()
+                }
+                if (isAlreadyOut) return@mapNotNull null
+                Release(
+                    mangaId = manga.id,
+                    mangaTitle = manga.title,
+                    sourceId = manga.source,
+                    thumbnailUrl = manga.thumbnailUrl,
+                    coverLastModified = manga.coverLastModified?.toEpochMilliseconds(),
+                    kind = if (mangaDex.looksLikeWesternComic(manga)) ReleaseKind.COMIC else ReleaseKind.CHAPTER,
+                    number = estimate.number,
+                    title = null,
+                    date = estimate.date,
+                    seriesName = manga.title,
+                    description = manga.description,
+                    isEstimate = true,
+                )
+            }
+            .also { logcat { "Estimated the next chapter of ${it.size} entries" } }
+    }
+
     private suspend fun writeSnapshot(snapshot: Snapshot) = withContext(Dispatchers.IO) {
         val temporary = File(snapshotFile.path + ".tmp")
         temporary.writeText(json.encodeToString(snapshot))
         temporary.renameTo(snapshotFile)
+        latestSnapshot.value = snapshot
     }
 
     private companion object {
